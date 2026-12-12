@@ -36,10 +36,12 @@ import id.nookwatch.camera.core.OriginCheck
 import id.nookwatch.camera.core.Protocol
 import id.nookwatch.camera.core.ThermalConfig
 import id.nookwatch.camera.core.ThermalLevel
+import id.nookwatch.camera.core.UnitScreen
 import id.nookwatch.camera.core.checkEnrollToken
 import id.nookwatch.camera.core.checkName
 import id.nookwatch.camera.core.checkSignalingUrl
 import id.nookwatch.camera.core.checkTurnForm
+import id.nookwatch.camera.core.requiresSecureWindow
 import id.nookwatch.camera.host.LocalHub
 import id.nookwatch.camera.net.ApiClient
 import id.nookwatch.camera.net.SignalingClient
@@ -58,20 +60,18 @@ import java.util.concurrent.Executors
  */
 class MainActivity : Activity() {
 
-    private enum class Screen { SETUP, CAMERA, SETTINGS }
-
     private lateinit var store: SecureStore
     private lateinit var content: FrameLayout
     private val ui = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "nw-ui-io") }
-    private var screen = Screen.SETUP
+    private var screen = UnitScreen.SETUP
     private var service: CameraService? = null
     private var bound = false
     private var devices: List<DeviceView> = emptyList()
     private var lastWatching = -1
     private var note: String? = null
 
-    private val listener = CameraService.Listener { s -> if (screen == Screen.CAMERA) renderCamera(s) }
+    private val listener = CameraService.Listener { s -> if (screen == UnitScreen.CAMERA) renderCamera(s) }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -90,9 +90,9 @@ class MainActivity : Activity() {
         store = SecureStore(this)
         content = findViewById(R.id.content)
         findViewById<Button>(R.id.nav_settings).setOnClickListener {
-            show(if (screen == Screen.SETTINGS) Screen.CAMERA else Screen.SETTINGS)
+            show(if (screen == UnitScreen.SETTINGS) UnitScreen.CAMERA else UnitScreen.SETTINGS)
         }
-        show(if (store.session() == null) Screen.SETUP else Screen.CAMERA)
+        show(if (store.session() == null) UnitScreen.SETUP else UnitScreen.CAMERA)
     }
 
     override fun onStart() {
@@ -115,7 +115,7 @@ class MainActivity : Activity() {
     @Deprecated("Platform Activity back handling")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (screen == Screen.SETTINGS) show(Screen.CAMERA) else super.onBackPressed()
+        if (screen == UnitScreen.SETTINGS) show(UnitScreen.CAMERA) else super.onBackPressed()
     }
 
     // ---------- service and permissions ----------
@@ -136,13 +136,13 @@ class MainActivity : Activity() {
             startAndBind()
         }
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), REQ_PERMS)
-        if (!mediaGranted() && screen == Screen.CAMERA) renderCamera(UnitState(roomName = store.session()?.roomName ?: ""))
+        if (!mediaGranted() && screen == UnitScreen.CAMERA) renderCamera(UnitState(roomName = store.session()?.roomName ?: ""))
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQ_PERMS) return
-        if (mediaGranted()) startAndBind() else if (screen == Screen.CAMERA) renderCamera(UnitState(roomName = store.session()?.roomName ?: ""))
+        if (mediaGranted()) startAndBind() else if (screen == UnitScreen.CAMERA) renderCamera(UnitState(roomName = store.session()?.roomName ?: ""))
     }
 
     /** The service is started only from this visible activity, with camera and microphone granted. */
@@ -169,33 +169,43 @@ class MainActivity : Activity() {
 
     // ---------- screens ----------
 
-    private fun show(s: Screen) {
+    private fun show(s: UnitScreen) {
         screen = s
+        applyScreenSecurity(s)
         content.removeAllViews()
         val v = LayoutInflater.from(this).inflate(
             when (s) {
-                Screen.SETUP -> R.layout.screen_setup
-                Screen.CAMERA -> R.layout.screen_camera
-                Screen.SETTINGS -> R.layout.screen_settings
+                UnitScreen.SETUP -> R.layout.screen_setup
+                UnitScreen.CAMERA -> R.layout.screen_camera
+                UnitScreen.SETTINGS -> R.layout.screen_settings
             },
             content, false,
         )
         content.addView(v)
         findViewById<Button>(R.id.nav_settings).apply {
-            visibility = if (s == Screen.SETUP) View.GONE else View.VISIBLE
-            setText(if (s == Screen.SETTINGS) R.string.nav_camera else R.string.nav_network)
+            visibility = if (s == UnitScreen.SETUP) View.GONE else View.VISIBLE
+            setText(if (s == UnitScreen.SETTINGS) R.string.nav_camera else R.string.nav_network)
         }
         when (s) {
-            Screen.SETUP -> bindSetup(v)
-            Screen.CAMERA -> {
+            UnitScreen.SETUP -> bindSetup(v)
+            UnitScreen.CAMERA -> {
                 lastWatching = -1
                 renderCamera(service?.state ?: UnitState(roomName = store.session()?.roomName ?: ""))
                 refreshDevices()
             }
-            Screen.SETTINGS -> bindSettings(v)
+            UnitScreen.SETTINGS -> bindSettings(v)
         }
-        keepAwake(s == Screen.CAMERA)
-        if (s != Screen.SETUP) renderLink(service?.state ?: UnitState()) else renderLink(null)
+        keepAwake(s == UnitScreen.CAMERA)
+        if (s != UnitScreen.SETUP) renderLink(service?.state ?: UnitState()) else renderLink(null)
+    }
+
+    /** Prevent screenshots and Recents thumbnails while SETUP or SETTINGS is visible. */
+    private fun applyScreenSecurity(s: UnitScreen) {
+        if (s.requiresSecureWindow()) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     // ---------- setup ----------
@@ -257,7 +267,7 @@ class MainActivity : Activity() {
                         localHost = true,
                     ),
                 )
-                show(Screen.CAMERA)
+                show(UnitScreen.CAMERA)
                 ensurePermissionsThenStart()
                 return@setOnClickListener
             }
@@ -278,7 +288,7 @@ class MainActivity : Activity() {
                     r.onSuccess { reg ->
                         store.saveSession(CameraSession(origin, reg.token, reg.deviceId, reg.roomId, roomName, deviceName, localHost = false))
                         enroll.setText("")
-                        show(Screen.CAMERA)
+                        show(UnitScreen.CAMERA)
                         ensurePermissionsThenStart()
                     }.onFailure { status.text = describe(it) }
                 }
@@ -369,7 +379,7 @@ class MainActivity : Activity() {
                 primary.setOnClickListener { service?.reconnect() }
                 secondary.visibility = View.VISIBLE
                 secondary.setText(R.string.open_settings)
-                secondary.setOnClickListener { show(Screen.SETTINGS) }
+                secondary.setOnClickListener { show(UnitScreen.SETTINGS) }
             }
             c.live -> {
                 val hot = c.thermal == ThermalLevel.THROTTLE
@@ -466,13 +476,13 @@ class MainActivity : Activity() {
         val svc = service ?: return
         svc.devices { r ->
             r.onSuccess { devices = it }
-            if (screen == Screen.CAMERA) renderCamera(svc.state)
+            if (screen == UnitScreen.CAMERA) renderCamera(svc.state)
         }
         ui.removeCallbacks(periodicRefresh)
         ui.postDelayed(periodicRefresh, 15_000)
     }
 
-    private val periodicRefresh = Runnable { if (screen == Screen.CAMERA) refreshDevices() }
+    private val periodicRefresh = Runnable { if (screen == UnitScreen.CAMERA) refreshDevices() }
 
     private fun openPairing() {
         val svc = service ?: return
@@ -505,7 +515,7 @@ class MainActivity : Activity() {
                 stopUnit()
                 store.clearSession()
                 devices = emptyList()
-                show(Screen.SETUP)
+                show(UnitScreen.SETUP)
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
@@ -527,7 +537,7 @@ class MainActivity : Activity() {
 
     private fun bindSettings(v: View) {
         val session = store.session()
-        v.findViewById<Button>(R.id.back).setOnClickListener { show(Screen.CAMERA) }
+        v.findViewById<Button>(R.id.back).setOnClickListener { show(UnitScreen.CAMERA) }
         v.findViewById<TextView>(R.id.server_current).text = if (session?.localHost == true) {
             service?.currentLocalUrl() ?: service?.state?.localUrl ?: getString(R.string.local_host_label)
         } else {
@@ -689,7 +699,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN && screen == Screen.CAMERA) {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && screen == UnitScreen.CAMERA) {
             setBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
             ui.removeCallbacks(dim)
             ui.postDelayed(dim, DIM_AFTER_MS)
