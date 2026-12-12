@@ -1,0 +1,25 @@
+# Go build output and local databases
+/server/nookwatch
+/server/bin/
+*.db
+*.db-wal
+*.db-shm
+
+# Node and web build output
+node_modules/
+/web/dist/
+/web/test-results/
+/web/playwright-report/
+/web/blob-report/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.stackdump
+.vscode/
+.idea/
