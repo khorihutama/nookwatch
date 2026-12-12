@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Version reminders are pinned on purpose:
+  - compileSdk and targetSdk are fixed at 35 by the project baseline.
+  - OkHttp stays on 5.3.x because okhttp-android 5.4.0 and later require compileSdk 36+.
+  - The Gradle wrapper is pinned with a checksum and updated deliberately.
+  Every other check stays on, and lint errors fail the build.
+-->
+<lint>
+    <issue id="OldTargetApi" severity="ignore" />
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+</lint>
