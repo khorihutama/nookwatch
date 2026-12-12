@@ -1,5 +1,6 @@
 package id.nookwatch.camera.host
 
+import id.nookwatch.camera.core.Protocol
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -10,12 +11,18 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /** Provides bundled viewer PWA files from Android assets (or a stub in JVM tests). */
@@ -34,18 +41,29 @@ fun interface StaticAssets {
  * - Static viewer PWA files from [assets] (with strict path-traversal rejection)
  * - REST endpoints (/healthz and /api/v1/...) routed to [hub]
  * - WebSocket signaling (/api/v1/ws) routed to [hub]
+ *
+ * Concurrency is strictly bounded globally and per client IP, browser Origins
+ * are restricted to exact same-origin http://<Host>, and WebSocket connections
+ * must complete first-message authentication before the auth deadline.
  */
 class LocalHttpServer(
     private val hub: LocalHub,
     private val assets: StaticAssets,
     private val bindAddress: InetAddress? = null,
     private val preferredPort: Int = DEFAULT_PORT,
+    private val maxConnections: Int = DEFAULT_MAX_CONNECTIONS,
+    private val maxConnectionsPerIp: Int = DEFAULT_MAX_CONNECTIONS_PER_IP,
+    private val wsAuthTimeoutMs: Long = WS_AUTH_TIMEOUT_MS,
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var workers: ExecutorService? = null
     private val activeSockets = Collections.synchronizedSet(HashSet<Socket>())
+    private val connSlots = Semaphore(maxConnections)
+    private val perIpLock = Any()
+    private val perIpCounts = HashMap<String, Int>()
     private val nextConnId = AtomicLong(1)
+    private val nextWorkerId = AtomicInteger(1)
 
     @Volatile
     private var running = false
@@ -62,7 +80,16 @@ class LocalHttpServer(
         }
         serverSocket = ss
         running = true
-        workers = Executors.newCachedThreadPool { r -> Thread(r, "nw-lan-worker").apply { isDaemon = true } }
+        val coreThreads = minOf(4, maxConnections).coerceAtLeast(1)
+        workers = ThreadPoolExecutor(
+            coreThreads,
+            maxConnections,
+            30L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            { r -> Thread(r, "nw-lan-worker-${nextWorkerId.getAndIncrement()}").apply { isDaemon = true } },
+            ThreadPoolExecutor.AbortPolicy(),
+        )
         acceptThread = Thread({ acceptLoop(ss) }, "nw-lan-accept").apply {
             isDaemon = true
             start()
@@ -87,30 +114,105 @@ class LocalHttpServer(
             val socket = try {
                 ss.accept()
             } catch (_: SocketException) {
-                break
+                if (!running) break
+                continue
             } catch (_: IOException) {
                 continue
+            } catch (_: Throwable) {
+                // Keep the camera service alive if the OS temporarily runs out of fds/memory.
+                if (!running) break
+                continue
             }
-            activeSockets.add(socket)
+
+            val remoteIp = socket.inetAddress?.hostAddress ?: "unknown"
+            if (!tryAcquireSlot(remoteIp)) {
+                rejectBusy(socket)
+                continue
+            }
+
             val exec = workers
             if (exec == null || exec.isShutdown) {
-                activeSockets.remove(socket)
+                releaseSlot(remoteIp)
                 runCatching { socket.close() }
                 break
             }
-            exec.execute { handleConnection(socket) }
+
+            activeSockets.add(socket)
+            try {
+                exec.execute { handleConnection(socket, remoteIp) }
+            } catch (_: RejectedExecutionException) {
+                activeSockets.remove(socket)
+                releaseSlot(remoteIp)
+                rejectBusy(socket)
+            } catch (_: Throwable) {
+                activeSockets.remove(socket)
+                releaseSlot(remoteIp)
+                rejectBusy(socket)
+            }
         }
     }
 
-    private fun handleConnection(socket: Socket) {
+    private fun tryAcquireSlot(ip: String): Boolean {
+        if (!connSlots.tryAcquire()) return false
+        val ok = synchronized(perIpLock) {
+            val cur = perIpCounts[ip] ?: 0
+            if (cur >= maxConnectionsPerIp) {
+                false
+            } else {
+                perIpCounts[ip] = cur + 1
+                true
+            }
+        }
+        if (!ok) connSlots.release()
+        return ok
+    }
+
+    private fun releaseSlot(ip: String) {
+        synchronized(perIpLock) {
+            val cur = perIpCounts[ip] ?: 0
+            if (cur <= 1) perIpCounts.remove(ip) else perIpCounts[ip] = cur - 1
+        }
+        connSlots.release()
+    }
+
+    private fun rejectBusy(socket: Socket) {
+        runCatching {
+            socket.soTimeout = 500
+            writeResponse(
+                socket.getOutputStream(),
+                503,
+                "text/plain; charset=utf-8",
+                "Service Unavailable".toByteArray(Charsets.UTF_8),
+                baseHeaders(),
+            )
+        }
+        runCatching { socket.close() }
+    }
+
+    private fun handleConnection(socket: Socket, remoteIp: String) {
         try {
             socket.soTimeout = HTTP_TIMEOUT_MS
             socket.tcpNoDelay = true
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            val req = readHttpRequest(input) ?: return
-            val remoteIp = socket.inetAddress?.hostAddress ?: "unknown"
+            val req = when (val parsed = readHttpRequest(input)) {
+                ParseResult.Eof -> return
+                is ParseResult.Error -> {
+                    writeResponse(
+                        output,
+                        parsed.status,
+                        "application/json; charset=utf-8",
+                        """{"error":{"code":"bad_request","message":"${parsed.message}"}}""".toByteArray(Charsets.UTF_8),
+                        apiHeaders(),
+                    )
+                    return
+                }
+                is ParseResult.Ok -> parsed.request
+            }
+
             val ua = req.headers["user-agent"] ?: ""
+            val origin = req.headers["origin"]
+            val host = req.headers["host"]
 
             if (req.method == "GET" && req.path == "/api/v1/ws" && isWebSocketUpgrade(req.headers)) {
                 handleWebSocket(socket, input, output, req.headers, remoteIp, ua)
@@ -118,14 +220,27 @@ class LocalHttpServer(
             }
 
             if (req.method == "OPTIONS") {
-                writeResponse(output, 204, "text/plain", ByteArray(0), corsHeaders(req.headers["origin"]))
+                if (origin != null && !isSameLocalOrigin(origin, host)) {
+                    writeOriginForbidden(output)
+                    return
+                }
+                val hdrs = LinkedHashMap(baseHeaders())
+                hdrs["Vary"] = "Origin"
+                hdrs["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+                hdrs["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+                writeResponse(output, 204, "text/plain", ByteArray(0), hdrs)
                 return
             }
 
-            if (req.path == "/healthz" || req.path.startsWith("/api/v1/")) {
-                if (req.bodyTooLarge) {
-                    val err = """{"error":{"code":"bad_request","message":"Body terlalu besar."}}"""
-                    writeResponse(output, 413, "application/json; charset=utf-8", err.toByteArray(Charsets.UTF_8), apiHeaders(req.headers["origin"]))
+            if (req.path == "/healthz") {
+                val reply = hub.handleRest("GET", "/healthz", req.query, null, "", remoteIp, ua)
+                writeResponse(output, reply.status, "application/json; charset=utf-8", reply.body.toByteArray(Charsets.UTF_8), apiHeaders())
+                return
+            }
+
+            if (req.path.startsWith("/api/v1/")) {
+                if (origin != null && !isSameLocalOrigin(origin, host)) {
+                    writeOriginForbidden(output)
                     return
                 }
                 val reply = hub.handleRest(
@@ -137,7 +252,8 @@ class LocalHttpServer(
                     remoteIp = remoteIp,
                     userAgent = ua,
                 )
-                val hdrs = apiHeaders(req.headers["origin"]).toMutableMap()
+                val hdrs = apiHeaders().toMutableMap()
+                if (origin != null) hdrs["Vary"] = "Origin"
                 hdrs.putAll(reply.headers)
                 writeResponse(output, reply.status, "application/json; charset=utf-8", reply.body.toByteArray(Charsets.UTF_8), hdrs)
                 return
@@ -151,10 +267,25 @@ class LocalHttpServer(
             serveStatic(output, req.path, req.method == "HEAD")
         } catch (_: IOException) {
             // Peer closed or timed out.
+        } catch (_: Throwable) {
+            // Isolate unexpected per-connection failures from the accept loop.
         } finally {
             activeSockets.remove(socket)
             runCatching { socket.close() }
+            releaseSlot(remoteIp)
         }
+    }
+
+    private fun writeOriginForbidden(output: OutputStream) {
+        val hdrs = LinkedHashMap(apiHeaders())
+        hdrs["Vary"] = "Origin"
+        writeResponse(
+            output,
+            403,
+            "application/json; charset=utf-8",
+            """{"error":{"code":"origin_not_allowed","message":"Origin tidak diizinkan."}}""".toByteArray(Charsets.UTF_8),
+            hdrs,
+        )
     }
 
     private fun serveStatic(output: OutputStream, rawPath: String, headOnly: Boolean) {
@@ -185,6 +316,26 @@ class LocalHttpServer(
         remoteIp: String,
         userAgent: String,
     ) {
+        val origin = headers["origin"]
+        if (origin != null && !isSameLocalOrigin(origin, headers["host"])) {
+            writeOriginForbidden(output)
+            return
+        }
+
+        val retryAfter = hub.allowWsHandshake(remoteIp, userAgent)
+        if (retryAfter != null) {
+            val hdrs = LinkedHashMap(apiHeaders())
+            hdrs["Retry-After"] = retryAfter.toString()
+            writeResponse(
+                output,
+                429,
+                "application/json; charset=utf-8",
+                """{"error":{"code":"rate_limited","message":"Terlalu banyak percobaan."}}""".toByteArray(Charsets.UTF_8),
+                hdrs,
+            )
+            return
+        }
+
         val key = headers["sec-websocket-key"]?.trim()
         if (key.isNullOrEmpty() || headers["sec-websocket-version"]?.trim() != "13") {
             writeResponse(output, 400, "text/plain", "Bad WebSocket Upgrade".toByteArray(), baseHeaders())
@@ -200,7 +351,10 @@ class LocalHttpServer(
         output.write(upgrade.toByteArray(Charsets.US_ASCII))
         output.flush()
 
-        socket.soTimeout = WS_READ_TIMEOUT_MS
+        val authTimeout = wsAuthTimeoutMs.coerceIn(100L, WS_READ_TIMEOUT_MS.toLong()).toInt()
+        socket.soTimeout = authTimeout
+        val authDeadlineMs = System.currentTimeMillis() + authTimeout
+
         val connId = "ws_" + nextConnId.getAndIncrement()
         val writeLock = Any()
         var closed = false
@@ -220,27 +374,58 @@ class LocalHttpServer(
             override fun close(code: Int, reason: String) {
                 synchronized(writeLock) {
                     if (closed) return
-                closed = true
-                runCatching {
-                    val reasonBytes = reason.toByteArray(Charsets.UTF_8)
-                    val maxReason = reasonBytes.size.coerceAtMost(123)
-                    val payload = ByteArray(2 + maxReason)
-                    payload[0] = ((code shr 8) and 0xFF).toByte()
-                    payload[1] = (code and 0xFF).toByte()
-                    System.arraycopy(reasonBytes, 0, payload, 2, maxReason)
-                    writeWsFrame(output, 0x8, payload)
-                }
-                runCatching { socket.close() }
+                    closed = true
+                    runCatching {
+                        val reasonBytes = reason.toByteArray(Charsets.UTF_8)
+                        val maxReason = reasonBytes.size.coerceAtMost(123)
+                        val payload = ByteArray(2 + maxReason)
+                        payload[0] = ((code shr 8) and 0xFF).toByte()
+                        payload[1] = (code and 0xFF).toByte()
+                        System.arraycopy(reasonBytes, 0, payload, 2, maxReason)
+                        writeWsFrame(output, 0x8, payload)
+                    }
+                    runCatching { socket.close() }
                 }
             }
         }
 
         hub.onWsOpen(connId, handle, remoteIp, userAgent)
+        var promotedTimeout = false
         try {
             val fragBuf = ByteArrayOutputStream()
             var inFrag = false
             while (running && !closed) {
+                if (!promotedTimeout && System.currentTimeMillis() > authDeadlineMs) {
+                    handle.close(Protocol.CLOSE_UNAUTHORIZED, "auth_timeout")
+                    break
+                }
                 val frame = readWsFrame(input) ?: break
+                // RFC 6455 section 5.5: control frames MUST NOT be fragmented and MUST have payload <= 125 bytes.
+                if (frame.opcode >= 0x8 && (!frame.fin || frame.payload.size > MAX_WS_CONTROL_PAYLOAD)) {
+                    handle.close(1002, "control_frame_too_big")
+                    break
+                }
+                if (!promotedTimeout) {
+                    if (frame.opcode == 0x8) {
+                        handle.close(1000, "")
+                        break
+                    }
+                    // Reject every non-auth frame (including Ping 0x9 / Pong 0xA / fragmented frames) before auth_ok.
+                    if (frame.opcode != 0x1 || !frame.fin) {
+                        handle.close(Protocol.CLOSE_PROTOCOL, "auth_required")
+                        break
+                    }
+                    hub.onWsText(connId, String(frame.payload, Charsets.UTF_8))
+                    if (hub.isWsAuthenticated(connId)) {
+                        promotedTimeout = true
+                        socket.soTimeout = WS_READ_TIMEOUT_MS
+                    } else if (!closed) {
+                        handle.close(Protocol.CLOSE_UNAUTHORIZED, "auth_failed")
+                        break
+                    }
+                    continue
+                }
+
                 when (frame.opcode) {
                     0x1 -> {
                         if (frame.fin) {
@@ -282,6 +467,10 @@ class LocalHttpServer(
                         break
                     }
                 }
+            }
+        } catch (_: SocketTimeoutException) {
+            if (!promotedTimeout && !closed) {
+                handle.close(Protocol.CLOSE_UNAUTHORIZED, "auth_timeout")
             }
         } catch (_: IOException) {
             // Closed or timed out.
@@ -354,14 +543,20 @@ class LocalHttpServer(
         val query: Map<String, String>,
         val headers: Map<String, String>,
         val body: String,
-        val bodyTooLarge: Boolean,
     )
 
-    private fun readHttpRequest(input: BufferedInputStream): HttpRequest? {
-        val requestLine = readLine(input, MAX_LINE_BYTES) ?: return null
-        if (requestLine.isEmpty()) return null
+    private sealed interface ParseResult {
+        data object Eof : ParseResult
+        data class Error(val status: Int, val message: String) : ParseResult
+        data class Ok(val request: HttpRequest) : ParseResult
+    }
+
+    private fun readHttpRequest(input: BufferedInputStream): ParseResult {
+        val requestLine = readLine(input, MAX_LINE_BYTES) ?: return ParseResult.Eof
+        if (requestLine.isEmpty()) return ParseResult.Eof
+        if (hasControlChars(requestLine)) return ParseResult.Error(400, "Permintaan HTTP tidak valid.")
         val parts = requestLine.split(' ')
-        if (parts.size < 2) return null
+        if (parts.size < 2) return ParseResult.Error(400, "Baris permintaan HTTP tidak valid.")
         val method = parts[0].uppercase()
         val rawTarget = parts[1]
         val qIdx = rawTarget.indexOf('?')
@@ -371,24 +566,43 @@ class LocalHttpServer(
         val headers = LinkedHashMap<String, String>()
         var headerBytes = requestLine.length
         while (true) {
-            val line = readLine(input, MAX_LINE_BYTES) ?: return null
+            val line = readLine(input, MAX_LINE_BYTES) ?: return ParseResult.Eof
             if (line.isEmpty()) break
             headerBytes += line.length + 2
-            if (headerBytes > MAX_HEADER_BYTES) return null
+            if (headerBytes > MAX_HEADER_BYTES) return ParseResult.Error(400, "Header HTTP terlalu besar.")
+            if (hasControlChars(line)) return ParseResult.Error(400, "Header HTTP mengandung karakter ilegal.")
             val colon = line.indexOf(':')
-            if (colon > 0) {
-                headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+            if (colon <= 0) return ParseResult.Error(400, "Format header HTTP tidak valid.")
+            val name = line.substring(0, colon).trim().lowercase()
+            val value = line.substring(colon + 1).trim()
+            if (name == "content-length" && headers.containsKey(name) && headers[name] != value) {
+                return ParseResult.Error(400, "Content-Length ganda tidak valid.")
             }
+            headers[name] = value
         }
 
-        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLength < 0) return null
+        if (headers.containsKey("transfer-encoding")) {
+            return ParseResult.Error(501, "Transfer-Encoding tidak didukung.")
+        }
+
+        val rawLen = headers["content-length"]
+        val contentLength = if (rawLen == null) {
+            0
+        } else {
+            if (rawLen.isEmpty() || !rawLen.all { it in '0'..'9' }) {
+                return ParseResult.Error(400, "Content-Length tidak valid.")
+            }
+            val parsed = rawLen.toIntOrNull()
+                ?: return ParseResult.Error(400, "Content-Length tidak valid.")
+            if (parsed < 0) return ParseResult.Error(400, "Content-Length tidak valid.")
+            parsed
+        }
         if (contentLength > MAX_BODY_BYTES) {
-            return HttpRequest(method, rawPath, query, headers, "", bodyTooLarge = true)
+            return ParseResult.Error(413, "Body terlalu besar.")
         }
         val bodyBytes = ByteArray(contentLength)
         if (contentLength > 0) readFully(input, bodyBytes)
-        return HttpRequest(method, rawPath, query, headers, String(bodyBytes, Charsets.UTF_8), bodyTooLarge = false)
+        return ParseResult.Ok(HttpRequest(method, rawPath, query, headers, String(bodyBytes, Charsets.UTF_8)))
     }
 
     private fun writeResponse(
@@ -412,26 +626,18 @@ class LocalHttpServer(
     }
 
     private fun baseHeaders(): Map<String, String> = mapOf(
+        "Content-Security-Policy" to LOCAL_CSP,
         "X-Content-Type-Options" to "nosniff",
         "Referrer-Policy" to "no-referrer",
         "X-Frame-Options" to "DENY",
+        "Cross-Origin-Opener-Policy" to "same-origin",
+        "Permissions-Policy" to "camera=(self), microphone=(), geolocation=(), payment=(), usb=()",
     )
 
-    private fun apiHeaders(origin: String?): Map<String, String> {
+    private fun apiHeaders(): Map<String, String> {
         val m = LinkedHashMap(baseHeaders())
         m["Cache-Control"] = "no-store"
-        m.putAll(corsHeaders(origin))
         return m
-    }
-
-    private fun corsHeaders(origin: String?): Map<String, String> {
-        if (origin.isNullOrBlank()) return emptyMap()
-        return mapOf(
-            "Access-Control-Allow-Origin" to origin,
-            "Access-Control-Allow-Methods" to "GET, POST, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers" to "Authorization, Content-Type",
-            "Vary" to "Origin",
-        )
     }
 
     private fun isWebSocketUpgrade(headers: Map<String, String>): Boolean {
@@ -488,17 +694,46 @@ class LocalHttpServer(
 
     companion object {
         const val DEFAULT_PORT = 8080
+        const val DEFAULT_MAX_CONNECTIONS = 24
+        const val DEFAULT_MAX_CONNECTIONS_PER_IP = 8
+        const val WS_AUTH_TIMEOUT_MS = 10_000L
         private const val HTTP_TIMEOUT_MS = 15_000
         private const val WS_READ_TIMEOUT_MS = 90_000
         private const val MAX_LINE_BYTES = 4096
         private const val MAX_HEADER_BYTES = 8192
         private const val MAX_BODY_BYTES = 4096
         private const val MAX_WS_PAYLOAD = 65_536
+        private const val MAX_WS_CONTROL_PAYLOAD = 125
         private const val WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+        private const val LOCAL_CSP =
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; " +
+                "font-src 'self'; connect-src 'self' ws: http:; media-src 'self' blob:; " +
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
         fun computeWsAccept(key: String): String {
             val sha1 = MessageDigest.getInstance("SHA-1").digest((key + WS_MAGIC_GUID).toByteArray(Charsets.US_ASCII))
             return Base64.getEncoder().encodeToString(sha1)
+        }
+
+        /**
+         * Embedded LAN PWA is served same-origin over HTTP. Any request with an
+         * Origin header must match `http://<Host>` exactly.
+         */
+        fun isSameLocalOrigin(origin: String?, hostHeader: String?): Boolean {
+            if (origin == null) return true
+            val o = origin.trim()
+            val h = hostHeader?.trim().orEmpty()
+            if (o.isEmpty() || h.isEmpty()) return false
+            if (hasControlChars(o) || hasControlChars(h)) return false
+            return o.equals("http://$h", ignoreCase = true)
+        }
+
+        private fun hasControlChars(s: String): Boolean {
+            for (ch in s) {
+                if (ch == '\r' || ch == '\n' || ch == '\u0000') return true
+            }
+            return false
         }
 
         /** Normalises a request path to a safe relative asset path, or returns null if unsafe. */
@@ -540,6 +775,8 @@ class LocalHttpServer(
             410 -> "Gone"
             413 -> "Payload Too Large"
             429 -> "Too Many Requests"
+            501 -> "Not Implemented"
+            503 -> "Service Unavailable"
             else -> "Error"
         }
     }

@@ -44,6 +44,7 @@ import id.nookwatch.camera.net.describe
 import id.nookwatch.camera.rtc.RtcEngine
 import id.nookwatch.camera.store.SecureStore
 import id.nookwatch.camera.ui.MainActivity
+import java.net.InetAddress
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -96,6 +97,7 @@ class CameraService : Service() {
     private var localDb: LocalSqliteStore? = null
     private var localHub: LocalHub? = null
     private var localServer: LocalHttpServer? = null
+    private var localBindIp: String? = null
     private lateinit var rtc: RtcEngine
     private val controller = CameraController()
     private val thermal = ThermalGuard()
@@ -161,19 +163,43 @@ class CameraService : Service() {
                 }
             },
         )
-        val srv = LocalHttpServer(hub, AndroidStaticAssets(assets))
         localDb = db
         localHub = hub
-        localServer = srv
-        core.execute {
-            try {
-                val port = srv.start()
-                state = state.copy(localUrl = LanAddress.origin(port))
-                dispatch(Event.SignalingUp)
-            } catch (e: Exception) {
-                Log.w(TAG, "local host failed: ${e.javaClass.simpleName}")
-                dispatch(Event.SignalingDown("local_host_failed"))
-            }
+        core.execute { bindAndStartLocalServerLocked(hub) }
+    }
+
+    /**
+     * Binds the embedded LAN server explicitly to the active Wi-Fi IPv4 interface
+     * rather than 0.0.0.0. Fails closed if no private Wi-Fi IPv4 address is active.
+     */
+    private fun bindAndStartLocalServerLocked(hub: LocalHub) {
+        val lanIp = LanAddress.currentIpv4()
+        if (lanIp.isNullOrBlank()) {
+            Log.w(TAG, "local host requires active Wi-Fi LAN")
+            localServer?.stop()
+            localServer = null
+            localBindIp = null
+            state = state.copy(localUrl = null)
+            hub.setCameraOnline(false)
+            dispatch(Event.SignalingDown("wifi_lan_unavailable"))
+            return
+        }
+        try {
+            localServer?.stop()
+            val srv = LocalHttpServer(hub, AndroidStaticAssets(assets), bindAddress = InetAddress.getByName(lanIp))
+            val port = srv.start()
+            localServer = srv
+            localBindIp = lanIp
+            state = state.copy(localUrl = "http://$lanIp:$port")
+            hub.setCameraOnline(true)
+            dispatch(Event.SignalingUp)
+        } catch (e: Exception) {
+            Log.w(TAG, "local host failed: ${e.javaClass.simpleName}")
+            localServer = null
+            localBindIp = null
+            state = state.copy(localUrl = null)
+            hub.setCameraOnline(false)
+            dispatch(Event.SignalingDown("local_host_failed"))
         }
     }
 
@@ -213,7 +239,9 @@ class CameraService : Service() {
 
     fun currentLocalUrl(): String? {
         val port = localServer?.port ?: return null
-        return LanAddress.origin(port)
+        if (port <= 0) return null
+        val ip = localBindIp ?: LanAddress.currentIpv4() ?: return null
+        return "http://$ip:$port"
     }
 
     fun openPairing(done: (Result<Pairing>) -> Unit) = background(done) {
@@ -253,11 +281,16 @@ class CameraService : Service() {
         if (sig != null) {
             sig.connect()
         } else {
-            val srv = localServer ?: return@execute
-            val port = if (srv.port > 0) srv.port else srv.start()
-            state = state.copy(localUrl = LanAddress.origin(port))
-            localHub?.setCameraOnline(true)
-            dispatch(Event.SignalingUp)
+            val hub = localHub ?: return@execute
+            val srv = localServer
+            val currentIp = LanAddress.currentIpv4()
+            if (srv != null && srv.port > 0 && currentIp != null && currentIp == localBindIp) {
+                state = state.copy(localUrl = "http://$currentIp:${srv.port}")
+                hub.setCameraOnline(true)
+                dispatch(Event.SignalingUp)
+            } else {
+                bindAndStartLocalServerLocked(hub)
+            }
         }
     }
 
