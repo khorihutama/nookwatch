@@ -39,9 +39,9 @@ flowchart LR
 
 | Threat | Example | Controls | Residual risk |
 | --- | --- | --- | --- |
-| **Spoofing** | Guessing a pairing code; replaying a QR; stealing a token | 6-digit code lives 30 to 600 s (default 120), single use enforced in one SQLite transaction; QR secret is 32 random bytes and burns after 5 wrong tries; redeem failures blocked after 5 per IP per 5 min and 100 per 5 min server-wide; tokens are 256-bit, hashed at rest, compared in constant time | Code space is 10^6; with the global failure cap an attacker gets about 40 guesses per code lifetime, roughly 1 in 25,000 per live code |
+| **Spoofing** | Guessing a pairing code; replaying a QR; stealing a token | 6-digit code lives 30 to 600 s (default 120), single use enforced in one SQLite transaction; QR secret is 32 random bytes and burns after 5 wrong tries; redeem failures blocked after 5 per IP per 5 min and 100 per 5 min server-wide; tokens are 256-bit, hashed at rest, compared in constant time | Code space is 10^6; because the global failure cap uses a fixed 5-minute window, an attacker can spend all 100 global guesses during one 120 s code lifetime (worst-case ~1 in 10,000 per live code), and exhausting that cap also causes a 5-minute global pairing DoS across the server |
 | | A device posing as the camera | Role stored server-side; the role matrix decides which message types each role may send; server-only types are refused | |
-| | Cross-site WebSocket from a foreign page | `Origin` must equal the server host or `NW_ALLOWED_ORIGINS`; REST from a foreign origin gets `403 origin_not_allowed`; tokens go in the first message or `Authorization` header, never cookies | |
+| | Cross-site WebSocket from a foreign page | `Origin` must pass `config.Origin` (`https`, or `http` for loopback only) and match `NW_PUBLIC_URL`, `NW_ALLOWED_ORIGINS`, or same-host fallback when `NW_PUBLIC_URL` is unset; REST from a foreign origin gets `403 origin_not_allowed`; tokens go in the first message or `Authorization` header, never cookies | |
 | **Tampering** | Injecting SDP or ICE into another room | Targets resolved only inside the sender's room; viewers may only signal their own camera while watching; SDP and candidates validated for size and prefix | A malicious server operator could rewrite SDP fingerprints (see Information disclosure) |
 | | Editing the audit log | SQLite triggers abort `UPDATE` and `DELETE` on `audit_events` | A user with file access can still delete the database file |
 | | Smuggling fields through signaling | Strict JSON decoding: one object, known fields only, `token` only in `auth` | |
@@ -52,12 +52,12 @@ flowchart LR
 | | Media interception | Media is DTLS-SRTP end to end between camera and viewer; the server never relays media; TURN relays see ciphertext only | The DTLS fingerprint travels in SDP through the server, so a compromised server could stage a man-in-the-middle. Out-of-band fingerprint checks are not implemented |
 | | Room enumeration | Device and room IDs are 128-bit random; lookups across rooms answer `not_found` | |
 | | Personal data in audit | IP and user agent are stored per event and visible to devices of the same room | Kept for accountability; no automatic retention limit yet |
-| **Denial of service** | Flooding redeem, handshakes or messages | Per-IP, per-device and global windows (see `protocol.md`); body limit 4 KB; WebSocket frame limit 48 KB; 200 messages per 10 s per connection; auth timeout 10 s; idle timeout 75 s; send queue of 64 messages, slow readers closed | Rate limits are in memory, per process, and reset on restart |
+| **Denial of service** | Flooding redeem, handshakes or messages | Per-IP (with IPv6 `/64` prefix grouping), per-device and global windows (see `protocol.md`) with bounded bucket memory (`16,384` hard cap, fail-closed on saturation) and sweep cooldown; WS `429` audit writes capped at 1 per IP per minute; body limit 4 KB; WebSocket frame limit 48 KB; 200 messages per 10 s per connection; auth timeout 10 s; idle timeout 75 s; send queue of 64 messages, slow readers closed | Rate limits are in memory, per process, and reset on restart; the global pairing failure cap intentionally trades temporary pairing availability against distributed brute force |
 | | Exhausting TURN quota | ICE config limited to 20 per minute per device; credentials have a TTL; only authenticated devices receive them | A paired viewer can still use relay quota within its TTL |
 | **Elevation of privilege** | A viewer revoking the camera | The camera cannot be revoked (`403`) | |
 | | A viewer revoking other viewers | Allowed by design so any family member can cut a lost phone | A hostile paired viewer can revoke the others; it is recorded in the audit with its name |
 | | A third viewer watching | At most 2 watchers; a third `watch_start` gets `viewer_limit_reached` | |
-| | Anyone creating rooms | `NW_ENROLL_TOKEN` gates `POST /api/v1/cameras`; registrations limited to 5 per hour per IP | Without `NW_ENROLL_TOKEN` enrollment is open (the server logs a warning at start). Set it on any internet-facing server |
+| | Anyone creating rooms | `NW_ENROLL_TOKEN` gates `POST /api/v1/cameras` with SHA-256 constant-time comparison and `AuthFailures` IP blocking; registrations limited to 5 per hour per IP | Without `NW_ENROLL_TOKEN` enrollment is open (the server logs a warning at start). Set it on any internet-facing server |
 
 ## Security controls
 
@@ -72,16 +72,23 @@ flowchart LR
 - **Security headers:** CSP as above, `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
   `Cross-Origin-Opener-Policy: same-origin`, a `Permissions-Policy` that
-  allows only the camera for this origin, HSTS when served over TLS.
+  allows only the camera for this origin, and HSTS when served directly over
+  TLS (when running behind a TLS terminator, set `Strict-Transport-Security`
+  on the reverse proxy as in `deploy/Caddyfile` and `deploy/nginx.conf`).
+  Static PWA hosts receive the same headers through `web/public/_headers`.
+- **Static file safety:** `staticHandler` rejects request paths containing
+  backslashes (`\`) with `404` before `os.Stat` and refuses directory listings.
 - **Transport:** the PWA accepts only `https://`/`wss://` signaling URLs, with
   `http://`/`ws://` allowed for `localhost` and `127.0.0.1` during development.
   The Go server speaks plain HTTP and is meant to run behind a TLS terminator
   (reverse proxy or tunnel) in production.
-- **Camera exposure:** the camera only makes outbound connections (WSS to the
-  server, ICE for media). It opens no listening port.
-- **Session end:** revoke writes to the database first, then sends
-  `session_revoked`, closes the socket with `4403`, and the PWA tears down the
-  peer connection. A revoked token cannot reconnect.
+- **Camera exposure:** in remote-server mode the camera only makes outbound
+  connections (WSS to the server, ICE for media).
+- **Session end:** revoke writes to the database first, then cuts live
+  connections (`session_revoked` + close `4403`), and `Hub.join` rechecks
+  revocation while holding the hub mutex before sending `auth_ok`, closing the
+  TOCTOU race between `Authenticate` and registration. A revoked token cannot
+  reconnect.
 - **Least data:** the server stores names, hashes, timestamps and audit
   events. No video, audio, SDP or TURN credential is stored.
 
@@ -94,7 +101,7 @@ flowchart LR
 | Listening port on the phone | Outbound only: one WSS to the server, ICE with UDP candidates; `tcpCandidatePolicy` is disabled so WebRTC opens no passive TCP socket; no server socket in the app | ICE binds ephemeral UDP ports for the media path, as any WebRTC client does |
 | Token theft from storage | Token and own TURN settings are encrypted with AES-256-GCM using a non-exportable Android Keystore key; `allowBackup` is off and data extraction rules exclude cloud backup and device transfer; a value that fails to decrypt is dropped | A rooted phone or malware with app-level access can use the key while the app runs |
 | Token in logs | The app never logs tokens, the QR URI or TURN credentials; log lines pass through `Redact` (tokens, `Bearer`, `k=` QR secret, JSON secret fields); `toString` of sessions, pairings and ICE entries redacts secrets; unit tests check this | |
-| Pairing code shoulder-surfing or screen capture | The pairing dialog sets `FLAG_SECURE` (no screenshots, recordings or recents thumbnail); the copied code is marked sensitive on Android 13+ | Someone in the room can still read the screen |
+| Pairing code, enroll token, or BYO-TURN screen capture | `PairingDialog` and `MainActivity` (whenever `SETUP` or `SETTINGS` is shown) set `FLAG_SECURE` (no screenshots, recordings or recents thumbnail); the copied pairing code is marked sensitive on Android 13+ | Someone in the room can still read the screen |
 | Cleartext traffic | Release builds deny cleartext everywhere through `network_security_config.xml`; the debug build allows HTTP only to `127.0.0.1` and `localhost` for `adb reverse`. The settings screen accepts only `https://`/`wss://`, or `http://`/`ws://` for loopback | |
 | Native client and `Origin` | The app sends no `Origin` header; browsers always send one for WebSocket, so the server's origin check still blocks cross-site pages | |
 | BYO-TURN reaching the server | Own TURN settings go only into the local `RTCConfiguration`; `ice-config` is a plain GET; unit tests check that no outgoing REST body, header, URL or WebSocket frame contains canary credentials | |
@@ -109,8 +116,9 @@ flowchart LR
 - Terminate TLS in front of the server and set `NW_PUBLIC_URL` to the public
   `https://` origin.
 - Set `NW_CLIENT_IP_HEADER` only behind a proxy that overwrites that header
-  (for example `CF-Connecting-IP` or `X-Real-IP` set by your own proxy).
-  Otherwise clients could spoof their IP and dodge per-IP limits.
+  with a single client IP (for example `CF-Connecting-IP` or `X-Real-IP`).
+  `X-Forwarded-For` and `Forwarded` are rejected at startup, and any header
+  containing commas or multiple values fails safe to the TCP peer address.
 - Keep TURN provider keys in the service environment or a secret manager, not
   in files under version control.
 - Back up the SQLite file; it holds only hashes, but losing it un-pairs every

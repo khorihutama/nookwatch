@@ -13,9 +13,10 @@ replace direct supervision.
 | Folder | Contents |
 | --- | --- |
 | `server/` | Go signaling server with SQLite: pairing, device tokens, WebSocket signaling, rate limits, append-only audit log, TURN credential providers |
-| `web/` | Viewer PWA (React, TypeScript, Vite): pairing, live view, sessions and audit, network settings |
-| `android/` | Camera app (Kotlin, Android 8.0 / API 26 and newer, targets API 35): registration, QR pairing, on-demand WebRTC camera, foreground service, network and thermal settings |
-| `docs/` | `protocol.md` (REST, WebSocket and audit contract) and `threat-model.md` |
+| `web/` | Viewer PWA (React, TypeScript, Vite): pairing, live view, sessions and audit, network settings, static hosting `_headers` |
+| `android/` | Camera app (Kotlin, Android 8.0 / API 26 and newer, targets API 35): standalone LAN host or remote registration, QR pairing, on-demand WebRTC camera, foreground service, network and thermal settings |
+| `deploy/` | Example TLS reverse proxy configurations (`Caddyfile`, `nginx.conf`) |
+| `docs/` | `protocol.md` (REST, WebSocket and audit contract), `threat-model.md`, and `deploy.md` |
 
 A camera simulator under `web/e2e/harness/` plays the camera's role in the
 browser end-to-end tests.
@@ -52,6 +53,22 @@ when `NW_STATIC_DIR` is set. In production, put it behind a TLS terminator and
 set `NW_PUBLIC_URL` to the public `https://` origin. All settings are listed in
 [docs/protocol.md](docs/protocol.md#server-configuration). The server refuses
 to start with an invalid or incomplete configuration.
+
+### Deploy with Docker
+
+A production [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml)
+(default `NW_TURN_PROVIDER=stun-only`, persistent SQLite volume, read-only root
+filesystem, loopback port binding), [.env.example](.env.example), and reverse
+proxy examples (`deploy/Caddyfile`, `deploy/nginx.conf`) are included:
+
+```sh
+cp .env.example .env
+# edit .env: set NW_PUBLIC_URL and NW_ENROLL_TOKEN (24+ random chars)
+docker compose up -d --build
+```
+
+See [docs/deploy.md](docs/deploy.md) for TLS/HSTS proxy setup, separate static
+PWA hosting (`web/public/_headers`), secret rotation, and SQLite backup steps.
 
 ### TURN
 
@@ -171,9 +188,13 @@ camera and microphone.
 - Revoking a device invalidates its token and closes its live session at once.
 - Logs and the audit trail never contain tokens, pairing secrets or TURN
   credentials.
-- The camera app opens no listening port, keeps its token and own TURN
-  settings encrypted with an Android Keystore key, excludes them from backups,
-  and hides the pairing dialog from screenshots and screen recording.
+- The camera app keeps its token and own TURN settings encrypted with an Android
+  Keystore key, excludes them from backups, and sets `FLAG_SECURE` on the setup,
+  settings, and pairing screens to block screenshots and screen recording.
 
 See [docs/threat-model.md](docs/threat-model.md) for the full threat model,
 residual risks and rollback steps.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
