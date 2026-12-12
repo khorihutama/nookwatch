@@ -1,0 +1,42 @@
+// Parses what the viewer types or scans on the pairing screen: either the
+// six-digit backup code or the QR URI nookwatch://pair?v=1&id=...&k=...&s=...
+
+import { checkSignalingUrl } from "./validate";
+
+export type PairInput =
+  | { kind: "code"; code: string }
+  | { kind: "qr"; pairingId: string; secret: string; server: string | null };
+
+export type PairParse = { ok: true; value: PairInput } | { ok: false; message: string };
+
+export function parsePairInput(raw: string): PairParse {
+  const s = raw.trim();
+  if (s === "") return { ok: false, message: "Tempel isi QR atau ketik kode 6 digit dari HP kamera." };
+
+  const digits = s.replace(/[\s-]/g, "");
+  if (/^[0-9]+$/.test(digits)) {
+    if (digits.length !== 6) return { ok: false, message: "Kode cadangan terdiri dari 6 digit." };
+    return { ok: true, value: { kind: "code", code: digits } };
+  }
+
+  if (!s.startsWith("nookwatch://pair?")) {
+    return { ok: false, message: "Isi QR tidak dikenali. Harus diawali nookwatch://pair atau berupa kode 6 digit." };
+  }
+  const q = new URLSearchParams(s.slice("nookwatch://pair?".length));
+  const id = q.get("id") ?? "";
+  const k = q.get("k") ?? "";
+  if (q.get("v") !== "1" || !/^pair_[0-9a-f]{32}$/.test(id) || !/^[A-Za-z0-9_-]{43}$/.test(k)) {
+    return { ok: false, message: "Isi QR rusak atau dari versi lain. Minta HP kamera membuat kode baru." };
+  }
+  let server: string | null = null;
+  const sv = q.get("s");
+  if (sv) {
+    const c = checkSignalingUrl(sv);
+    if (!c.ok) return { ok: false, message: `Server di QR ditolak: ${c.message}` };
+    server = c.origin;
+  }
+  return { ok: true, value: { kind: "qr", pairingId: id, secret: k, server } };
+}
+
+/** Formats a code as "482 913" for reading aloud. */
+export const formatCode = (code: string): string => `${code.slice(0, 3)} ${code.slice(3)}`;
