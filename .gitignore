@@ -16,6 +16,9 @@ node_modules/
 .env
 .env.*
 !.env.example
+keystore.properties
+*.jks
+*.keystore
 
 # OS and editor files
 .DS_Store

@@ -1,0 +1,169 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish (defaults to the current ref name)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Signed Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_RELEASE_TAG:-${GITHUB_REF_NAME}}"
+          if [[ ! "${TAG}" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Invalid release tag '${TAG}'. Expected a tag starting with 'v' (e.g. v0.1.1)."
+            exit 1
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "${GITHUB_ENV}"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build Web PWA and sync embedded Android assets
+        run: |
+          set -euo pipefail
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web run typecheck
+          pnpm --dir web test
+          pnpm --dir web run build
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -R web/dist/. android/app/src/main/assets/web/
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android unit tests and lint
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:lintDebug
+
+      - name: Decode release keystore and build signed release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required secret: ${var}"
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="${RUNNER_TEMP}/nookwatch-release.jks"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
+          chmod 600 "${KEYSTORE_PATH}"
+          export ANDROID_KEYSTORE_PATH="${KEYSTORE_PATH}"
+          ./gradlew :app:assembleRelease
+
+      - name: Verify APK signature and release manifest
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "${APK}"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$(find "${SDK_DIR}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          if [ -z "${BUILD_TOOLS_DIR}" ]; then
+            echo "::error::Android SDK build-tools not found under ${SDK_DIR}/build-tools"
+            exit 1
+          fi
+          CERT_OUT="$("${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${APK}")"
+          echo "${CERT_OUT}"
+          if echo "${CERT_OUT}" | grep -qi "CN=Android Debug"; then
+            echo "::error::APK is signed with Android Debug certificate"
+            exit 1
+          fi
+          BADGING="$("${BUILD_TOOLS_DIR}/aapt2" dump badging "${APK}")"
+          echo "${BADGING}" | head -n 5
+          if echo "${BADGING}" | grep -q "application-debuggable"; then
+            echo "::error::Release APK must not be debuggable"
+            exit 1
+          fi
+
+      - name: Stage release APK and SHA-256 checksum
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/release"
+          APK_NAME="nookwatch-camera-${RELEASE_TAG}-release.apk"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
+          cp "android/app/build/outputs/apk/release/app-release.apk" "${STAGE}/${APK_NAME}"
+          cd "${STAGE}"
+          sha256sum "${APK_NAME}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/release"
+          APK_NAME="nookwatch-camera-${RELEASE_TAG}-release.apk"
+          APK_FILE="${STAGE}/${APK_NAME}"
+          SUMS_FILE="${STAGE}/SHA256SUMS.txt"
+          CHECKSUM="$(cut -d' ' -f1 "${SUMS_FILE}")"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${APK_FILE}" "${SUMS_FILE}" --clobber
+          else
+            NOTES_FILE="${STAGE}/RELEASE_NOTES.md"
+            {
+              printf '## Nookwatch Camera Android (%s)\n\n' "${RELEASE_TAG}"
+              printf -- '- **Minimum Android version:** Android 8.0+ (API 26)\n'
+              printf -- '- **Signing:** Release-signed APK (non-debuggable)\n'
+              printf -- '- **APK:** `%s`\n' "${APK_NAME}"
+              printf -- '- **SHA-256:** `%s`\n\n' "${CHECKSUM}"
+              printf '### Upgrading from v0.1.0 (debug build)\n'
+              printf 'Android does not allow installing a release-signed APK over an earlier debug-signed build. If you installed the v0.1.0 debug APK, uninstall it first before installing `%s`. Future release-signed updates will upgrade in place.\n\n' "${APK_NAME}"
+              printf '### Verify checksum\n'
+              printf '```bash\n'
+              printf 'sha256sum -c SHA256SUMS.txt\n'
+              printf '```\n'
+            } > "${NOTES_FILE}"
+            gh release create "${RELEASE_TAG}" "${APK_FILE}" "${SUMS_FILE}" \
+              --target "${GITHUB_SHA}" \
+              --title "Nookwatch ${RELEASE_TAG}" \
+              --notes-file "${NOTES_FILE}"
+          fi
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/nookwatch-release.jks"
