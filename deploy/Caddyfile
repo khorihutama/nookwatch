@@ -1,0 +1,18 @@
+# Example Caddy reverse proxy for Nookwatch.
+# Replace nook.example.com with your domain and match NW_PUBLIC_URL in .env.
+# Set NW_CLIENT_IP_HEADER=X-Real-IP so Nookwatch trusts only the single peer IP
+# overwritten by Caddy.
+
+nook.example.com {
+	encode zstd gzip
+
+	header {
+		# Nookwatch runs over plain HTTP behind Caddy, so Caddy sends HSTS.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Overwrite X-Real-IP with the direct client IP (never forward untrusted XFF).
+		header_up X-Real-IP {remote_host}
+	}
+}

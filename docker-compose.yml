@@ -1,0 +1,31 @@
+services:
+  nookwatch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nookwatch:local
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    # Bind to loopback only; terminate TLS with Caddy, Nginx, or Cloudflare Tunnel.
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NW_HTTP_ADDR: 0.0.0.0:8080
+      NW_DB_PATH: /data/nookwatch.db
+      NW_STATIC_DIR: /app/web
+      NW_TURN_PROVIDER: ${NW_TURN_PROVIDER:-stun-only}
+    volumes:
+      - nookwatch-data:/data
+
+volumes:
+  nookwatch-data:
