@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Palette from DESIGN-SPEC.md. Dark only, to keep glare low in a sleeping room. -->
+<resources>
+    <color name="night_900">#060A0A</color>
+    <color name="night_800">#0C1211</color>
+    <color name="night_700">#131B19</color>
+    <color name="fog_100">#F2EDE3</color>
+    <color name="fog_500">#8F9A93</color>
+    <color name="lantern">#F2B45E</color>
+    <color name="lantern_ink">#1A1207</color>
+    <color name="sage">#8FC7AD</color>
+    <color name="clay">#E08A70</color>
+    <!-- Dark derivatives for lines and raised surfaces (not identity colours). -->
+    <color name="raised">#1B2521</color>
+    <color name="line">#24302C</color>
+    <color name="line_strong">#3A4841</color>
+    <color name="clay_dim">#2B1A15</color>
+    <color name="focus">#EAF6FF</color>
+    <color name="qr_light">#F2EDE3</color>
+</resources>

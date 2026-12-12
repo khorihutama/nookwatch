@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Indonesian nouns have no plural form ("1 viewer", "2 viewer"), so plurals resources add nothing here. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="PluralsCandidate">
+    <string name="app_name">Nookwatch Kamera</string>
+
+    <!-- Top bar -->
+    <string name="nav_network">Jaringan</string>
+    <string name="nav_camera">Kamera</string>
+    <string name="link_not_registered">Belum terdaftar</string>
+    <string name="link_offline">WSS terputus</string>
+    <string name="link_connecting">Menghubungkan…</string>
+    <string name="link_online">WSS tersambung</string>
+    <string name="link_paused">Dijeda karena panas</string>
+    <string name="link_revoked">Sesi kamera dicabut</string>
+
+    <!-- Setup -->
+    <string name="setup_kicker">Pasang unit kamera</string>
+    <string name="setup_title">Daftarkan ponsel ini sebagai kamera</string>
+    <string name="setup_lede">Ponsel ini hanya membuka koneksi keluar ke server Nookwatch. Kamera dan mikrofon tetap mati sampai viewer yang sudah dipasangkan mulai memantau.</string>
+    <string name="field_server">URL server</string>
+    <string name="help_server">Contoh: https://nookwatch.example. Wajib https:// atau wss://. http:// hanya untuk 127.0.0.1 saat pengembangan.</string>
+    <string name="field_room">Nama ruangan</string>
+    <string name="label_room_name">Nama ruangan</string>
+    <string name="default_room">Kamar bayi</string>
+    <string name="field_device">Nama kamera</string>
+    <string name="field_enroll">Token pendaftaran (opsional)</string>
+    <string name="help_enroll">Isi hanya jika server mewajibkan token pendaftaran. Token tidak disimpan setelah pendaftaran.</string>
+    <string name="register">Daftarkan kamera</string>
+    <string name="registering">Mendaftarkan kamera…</string>
+    <string name="check_fields">Periksa kolom yang ditandai.</string>
+    <string name="setup_privacy">Token sesi kamera disimpan terenkripsi dengan kunci Android Keystore di ponsel ini dan tidak pernah ditulis ke log.</string>
+
+    <!-- Camera stage -->
+    <string name="camera_kicker">Unit kamera</string>
+    <string name="camera_lede">Kamera menyala hanya saat ada viewer.</string>
+    <string name="band_standby">Kamera &amp; mikrofon mati</string>
+    <string name="band_live">Sedang dipantau</string>
+    <string name="band_hot">Suhu tinggi</string>
+    <string name="band_cutoff">Dihentikan karena panas</string>
+    <string name="band_offline">WSS terputus</string>
+    <string name="band_connecting">Menghubungkan</string>
+    <string name="band_revoked">Sesi dicabut</string>
+    <string name="band_permission">Izin belum diberikan</string>
+    <string name="viewer_count">%1$d/%2$d viewer</string>
+    <string name="lens_caption">Lensa kamera, %1$d viewer</string>
+
+    <string name="kicker_standby">Siaga · %1$d viewer</string>
+    <string name="title_standby">Kamera &amp; mikrofon mati</string>
+    <string name="body_standby">Tidak ada viewer. Encoder berhenti, hanya koneksi WSS keluar yang menunggu permintaan pantau.</string>
+    <string name="show_pairing">Tampilkan QR pairing</string>
+
+    <string name="kicker_live">Sedang dipantau · %1$d/%2$d viewer</string>
+    <string name="title_live">Sedang dipantau</string>
+    <string name="body_live">Kamera dan mikrofon aktif. Indikator privasi Android ikut menyala selama viewer menonton.</string>
+    <string name="body_hot">Suhu baterai %1$s °C. Kualitas turun ke %2$s, kamera tetap aktif.</string>
+    <string name="add_viewer">Tambah viewer</string>
+
+    <string name="kicker_cutoff">Suhu baterai %1$s °C</string>
+    <string name="title_cutoff">Kamera dihentikan karena panas</string>
+    <string name="body_cutoff">Suhu mencapai %1$s °C. Kamera, mikrofon, dan stream dimatikan otomatis. Unit tersambung lagi setelah suhu turun di bawah %2$s °C.</string>
+
+    <string name="kicker_offline">Kamera tidak terhubung</string>
+    <string name="title_offline">Kamera tidak terhubung</string>
+    <string name="body_offline">Kamera mati dan viewer tidak bisa membuka sesi sampai koneksi ke server pulih.</string>
+    <string name="body_replaced">Kamera ini tersambung dari tempat lain, jadi koneksi ini ditutup. Sambungkan lagi jika ponsel ini yang dipakai.</string>
+    <string name="reconnect">Coba sambungkan lagi</string>
+    <string name="open_settings">Buka pengaturan</string>
+
+    <string name="kicker_revoked">Sesi dicabut</string>
+    <string name="title_revoked">Token kamera tidak berlaku lagi</string>
+    <string name="body_revoked">Server menolak token kamera ini. Kamera dan mikrofon tetap mati. Daftarkan ulang ponsel ini untuk memakai kamera lagi.</string>
+    <string name="reregister">Daftarkan ulang</string>
+
+    <string name="kicker_permission">Butuh izin</string>
+    <string name="title_permission">Izinkan kamera dan mikrofon</string>
+    <string name="body_permission">Izin hanya dipakai saat viewer yang sudah dipasangkan menonton. Tanpa izin, unit tidak bisa siaga.</string>
+    <string name="grant_permission">Berikan izin</string>
+
+    <string name="fact_media">DTLS-SRTP</string>
+    <string name="fact_path_checking">Jalur diperiksa</string>
+    <string name="fact_battery">Baterai %1$d%%</string>
+    <string name="fact_battery_charging">Baterai %1$d%% · mengisi</string>
+    <string name="fact_temp">%1$s °C</string>
+
+    <!-- Rail -->
+    <string name="viewers_title">Viewer</string>
+    <string name="viewer_tag">%1$d/%2$d</string>
+    <string name="viewer_watching">Menonton</string>
+    <string name="viewer_open">Aplikasi terbuka</string>
+    <string name="viewer_offline">Tidak aktif</string>
+    <string name="viewers_empty">Belum ada viewer yang dipasangkan.</string>
+    <string name="viewers_note">Maksimal 2 viewer menonton bersamaan.</string>
+    <string name="revoke_all">Cabut semua sesi</string>
+    <string name="revoke_all_title">Cabut semua sesi?</string>
+    <string name="revoke_all_body">Semua viewer langsung terputus dan harus dipasangkan ulang. Kamera dan mikrofon mati saat itu juga.</string>
+    <string name="revoke_all_confirm">Cabut semua</string>
+    <string name="revoked_n">%1$d sesi viewer dicabut.</string>
+    <string name="cancel">Batal</string>
+    <string name="disclaimer">Bukan perangkat medis. Jangan andalkan Nookwatch untuk memantau napas atau kesehatan bayi.</string>
+
+    <!-- Settings -->
+    <string name="back_to_camera">Kembali ke kamera</string>
+    <string name="settings_kicker">Pengaturan</string>
+    <string name="settings_title">Jaringan</string>
+    <string name="settings_lede">Server signaling, TURN milik sendiri, dan batas suhu unit ini.</string>
+    <string name="server_title">Server</string>
+    <string name="test_server">Uji koneksi</string>
+    <string name="testing">Menguji…</string>
+    <string name="server_ok">Server %1$s menjawab.</string>
+    <string name="server_not_ok">Server %1$s menjawab, tetapi bukan Nookwatch.</string>
+    <string name="unregister">Lepas kamera ini</string>
+    <string name="unregister_title">Lepas kamera ini?</string>
+    <string name="unregister_body">Token kamera dihapus dari ponsel ini dan unit berhenti. Untuk memakainya lagi, daftarkan ulang.</string>
+    <string name="unregister_confirm">Lepas</string>
+
+    <string name="turn_title">Custom TURN</string>
+    <string name="tag_default">Default</string>
+    <string name="tag_custom">Custom</string>
+    <string name="turn_switch">Gunakan Custom TURN sendiri</string>
+    <string name="turn_switch_hint">Dipakai bersama STUN dari server. Kredensial tidak pernah dikirim ke server Nookwatch.</string>
+    <string name="field_turn_urls">URL TURN/STUN</string>
+    <string name="help_turn_urls">Contoh: turns:turn.example:5349. Hanya stun:, stuns:, turn:, turns:. Pisahkan beberapa URL dengan koma.</string>
+    <string name="field_turn_username">Username</string>
+    <string name="field_turn_credential">Credential</string>
+    <string name="show">Lihat</string>
+    <string name="hide">Sembunyikan</string>
+    <string name="turn_privacy">Disimpan lokal di perangkat ini saja, tidak pernah dikirim ke server.</string>
+    <string name="save">Simpan</string>
+    <string name="reset">Reset</string>
+    <string name="saved_locally">Tersimpan di ponsel ini. Berlaku untuk sesi pantau berikutnya.</string>
+    <string name="reset_done">Custom TURN dihapus. Kembali memakai ICE dari server.</string>
+
+    <string name="thermal_title">Batas suhu</string>
+    <string name="thermal_lede">Di atas batas turun kualitas, stream turun ke 480p 10 fps. Di atas batas henti, kamera dan stream dimatikan.</string>
+    <string name="field_throttle">Turun kualitas (°C)</string>
+    <string name="field_cutoff">Henti (°C)</string>
+    <string name="save_thermal">Simpan batas suhu</string>
+    <string name="thermal_saved">Batas suhu tersimpan.</string>
+
+    <!-- Pairing -->
+    <string name="pair_kicker">Pairing</string>
+    <string name="pair_title">Pindai dari ponsel viewer</string>
+    <string name="qr_description">Kode QR pairing</string>
+    <string name="pair_expires_in">Berlaku</string>
+    <string name="pair_code_label">Kode cadangan</string>
+    <string name="copy_code">Salin kode</string>
+    <string name="code_copied">Kode disalin.</string>
+    <string name="pair_expired">Kode kedaluwarsa</string>
+    <string name="pair_expired_body">Kode ini tidak bisa dipakai lagi. Buat kode baru untuk memasangkan viewer.</string>
+    <string name="new_code">Buat kode baru</string>
+    <string name="pair_loading">Membuat kode…</string>
+    <string name="close">Tutup</string>
+
+    <!-- Notification -->
+    <string name="notif_channel">Status kamera</string>
+    <string name="notif_channel_desc">Menunjukkan apakah kamera siaga atau sedang dipantau.</string>
+    <string name="notif_standby_title">Siaga · kamera &amp; mikrofon mati</string>
+    <string name="notif_standby_text">Menunggu viewer. Hanya koneksi keluar ke server yang aktif.</string>
+    <string name="notif_live_title">Sedang dipantau · %1$d/%2$d viewer</string>
+    <string name="notif_live_text">Kamera dan mikrofon aktif.</string>
+    <string name="notif_live_hot">Suhu tinggi, kualitas diturunkan.</string>
+    <string name="notif_cutoff_title">Kamera dihentikan karena panas</string>
+    <string name="notif_cutoff_text">Tersambung lagi setelah suhu turun.</string>
+    <string name="notif_offline_title">Kamera tidak terhubung</string>
+    <string name="notif_offline_text">Kamera mati. Mencoba menyambung ke server.</string>
+    <string name="notif_revoked_title">Sesi kamera dicabut</string>
+    <string name="notif_revoked_text">Buka aplikasi untuk mendaftarkan ulang.</string>
+</resources>
