@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +17,7 @@ import (
 	"github.com/khorihutama/nookwatch/server/internal/ratelimit"
 	"github.com/khorihutama/nookwatch/server/internal/signal"
 	"github.com/khorihutama/nookwatch/server/internal/store"
+	"github.com/khorihutama/nookwatch/server/internal/token"
 	"github.com/khorihutama/nookwatch/server/internal/turn"
 )
 
@@ -168,9 +168,13 @@ func optTime(t time.Time) *time.Time {
 
 func (s *Server) registerCamera(w http.ResponseWriter, r *http.Request) {
 	ip := s.clientIP(r)
+	if s.limits.AuthFailures.Blocked(ip) {
+		tooMany(w, s.limits.AuthFailures.RetryAfter(ip))
+		return
+	}
 	if want := s.cfg.EnrollToken; want != "" {
 		got := r.Header.Get("X-Nookwatch-Enroll")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		if !token.Equal(token.Hash(got), token.Hash(want)) {
 			s.limits.AuthFailures.Fail(ip)
 			writeError(w, http.StatusUnauthorized, "enroll_token_required", "camera registration needs the enrollment token")
 			return

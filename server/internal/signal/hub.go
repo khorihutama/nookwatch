@@ -148,10 +148,18 @@ func (r *room) broadcast() {
 }
 
 // join registers an authenticated peer. A second connection of the same
-// device replaces the first.
-func (h *Hub) join(p *Peer) {
+// device replaces the first. Revocation is rechecked while holding h.mu so a
+// concurrent revoke cannot miss a peer between Authenticate and registration.
+func (h *Hub) join(ctx context.Context, p *Peer) bool {
 	var evs pending
 	h.mu.Lock()
+	jctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	latest, err := h.store.Device(jctx, p.Device.RoomID, p.Device.ID)
+	cancel()
+	if err != nil || latest.Revoked() {
+		h.mu.Unlock()
+		return false
+	}
 	r := h.roomOf(p.Device.RoomID)
 	if p.Device.Role == store.RoleCamera {
 		if old := r.camera; old != nil {
@@ -172,6 +180,7 @@ func (h *Hub) join(p *Peer) {
 	r.broadcast()
 	h.mu.Unlock()
 	h.flush(evs)
+	return true
 }
 
 // leave unregisters a peer whose connection ended.

@@ -10,6 +10,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/khorihutama/nookwatch/server/internal/config"
+	"github.com/khorihutama/nookwatch/server/internal/ratelimit"
 )
 
 // csp allows the PWA to reach its own origin and any https/wss signaling
@@ -35,18 +38,29 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// originAllowed accepts the server's own origin and the configured list.
+// originAllowed accepts only validated origins (https, or http for loopback).
+// When NW_PUBLIC_URL is set, same-host matching is checked against it directly
+// (loopback same-host remains allowed for local development); otherwise
+// same-host requests must still satisfy the scheme rules enforced by config.Origin.
 func (s *Server) originAllowed(origin string, r *http.Request) bool {
-	u, err := url.Parse(origin)
+	o, err := config.Origin(origin)
+	if err != nil {
+		return false
+	}
+	if s.cfg.PublicURL != "" && o == s.cfg.PublicURL {
+		return true
+	}
+	for _, a := range s.cfg.AllowedOrigins {
+		if o == a {
+			return true
+		}
+	}
+	u, err := url.Parse(o)
 	if err != nil || u.Host == "" {
 		return false
 	}
 	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	o := strings.ToLower(u.Scheme + "://" + u.Host)
-	for _, a := range s.cfg.AllowedOrigins {
-		if o == a {
+		if s.cfg.PublicURL == "" || config.IsLoopback(u.Hostname()) {
 			return true
 		}
 	}
@@ -105,20 +119,27 @@ func logRequests(log *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
-// clientIP returns the caller address: the configured proxy header when set,
-// otherwise the TCP peer.
+// clientIP returns the caller address normalised for rate limiting (IPv6 /64
+// prefix grouping). When NW_CLIENT_IP_HEADER is configured, only a single,
+// comma-free IP header value is accepted; multi-value or comma-separated headers
+// fail safe to the TCP peer address.
 func (s *Server) clientIP(r *http.Request) string {
 	if h := s.cfg.ClientIPHeader; h != "" {
-		v := strings.TrimSpace(strings.Split(r.Header.Get(h), ",")[0])
-		if ip := net.ParseIP(v); ip != nil {
-			return ip.String()
+		vals := r.Header.Values(h)
+		if len(vals) == 1 {
+			v := strings.TrimSpace(vals[0])
+			if v != "" && !strings.Contains(v, ",") {
+				if ip := net.ParseIP(v); ip != nil {
+					return ratelimit.NormalizeIP(ip.String())
+				}
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		return ratelimit.NormalizeIP(r.RemoteAddr)
 	}
-	return host
+	return ratelimit.NormalizeIP(host)
 }
 
 type apiError struct {

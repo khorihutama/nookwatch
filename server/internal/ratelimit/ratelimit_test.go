@@ -87,3 +87,76 @@ func TestConcurrentUse(t *testing.T) {
 		t.Fatalf("allowed %d, want exactly 100", allowed)
 	}
 }
+
+func TestSweepCooldownAndHardCap(t *testing.T) {
+	c := &fakeClock{t: time.Unix(1000, 0)}
+	w := New(2, 5*time.Minute, c.now)
+
+	start := time.Now()
+	const total = maxBuckets + 4000
+	allowed := 0
+	for i := range total {
+		if w.Allow(fmt.Sprintf("k-%d", i)) {
+			allowed++
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("burst of %d unique keys took %v (possible O(N^2) regression)", total, elapsed)
+	}
+	if got := w.Len(); got != maxBuckets {
+		t.Fatalf("len(buckets) = %d, want hard cap %d", got, maxBuckets)
+	}
+	if allowed != maxBuckets {
+		t.Fatalf("allowed = %d, want %d (unknown keys must fail closed once full)", allowed, maxBuckets)
+	}
+	if w.Allow("brand-new-key") {
+		t.Fatal("unknown key must fail closed while saturated")
+	}
+	// Existing key within budget still works.
+	if !w.Allow("k-0") {
+		t.Fatal("existing key within budget should still be allowed")
+	}
+
+	// Once the window expires and sweep cooldown elapses, fresh keys succeed again.
+	c.t = c.t.Add(5*time.Minute + time.Second)
+	if !w.Allow("after-expiry") {
+		t.Fatal("fresh key should be allowed after expiry sweep")
+	}
+	if got := w.Len(); got != 1 {
+		t.Fatalf("len(buckets) after expiry sweep = %d, want 1", got)
+	}
+}
+
+func TestBlockedDoesNotAllocateBuckets(t *testing.T) {
+	c := &fakeClock{t: time.Unix(0, 0)}
+	w := New(3, time.Minute, c.now)
+	for i := range 5000 {
+		if w.Blocked(fmt.Sprintf("clean-%d", i)) {
+			t.Fatalf("clean key %d reported blocked", i)
+		}
+	}
+	if got := w.Len(); got != 0 {
+		t.Fatalf("Blocked allocated %d buckets, want 0", got)
+	}
+}
+
+func TestNormalizeIPGroupsIPv6Prefix64(t *testing.T) {
+	a := NormalizeIP("2001:db8:abcd:1234::1")
+	b := NormalizeIP("2001:db8:abcd:1234:ffff:eeee:dddd:cccc")
+	other := NormalizeIP("2001:db8:abcd:1235::1")
+	if a != "2001:db8:abcd:1234::/64" || a != b {
+		t.Fatalf("IPv6 /64 normalization failed: a=%q b=%q", a, b)
+	}
+	if a == other {
+		t.Fatalf("distinct /64 subnets collided: %q == %q", a, other)
+	}
+	if got := NormalizeIP("::ffff:192.0.2.10"); got != "192.0.2.10" {
+		t.Fatalf("IPv4-mapped IPv6 = %q, want 192.0.2.10", got)
+	}
+	if got := NormalizeIP("::1"); got != "::1" {
+		t.Fatalf("IPv6 loopback = %q, want ::1", got)
+	}
+	if got := NormalizeIP("dev_abc"); got != "dev_abc" {
+		t.Fatalf("non-IP key altered: %q", got)
+	}
+}

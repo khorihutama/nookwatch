@@ -53,6 +53,9 @@ func TestLoadRejectsUnsafeSettings(t *testing.T) {
 		"short enroll token":   {"NW_ENROLL_TOKEN": "short"},
 		"bad addr":             {"NW_HTTP_ADDR": "8080"},
 		"header with colon":    {"NW_CLIENT_IP_HEADER": "X-Real-IP: 1"},
+		"xff header refused":   {"NW_CLIENT_IP_HEADER": "X-Forwarded-For"},
+		"xff lowercase":        {"NW_CLIENT_IP_HEADER": "x-forwarded-for"},
+		"forwarded refused":    {"NW_CLIENT_IP_HEADER": "Forwarded"},
 		"public url http":      {"NW_PUBLIC_URL": "http://nook.example"},
 		"turn ttl out of band": {"NW_TURN_TTL_SECONDS": "10"},
 	} {

@@ -596,3 +596,98 @@ func TestAuthorizeMatrix(t *testing.T) {
 		t.Error("unknown role authorized")
 	}
 }
+
+func TestWSRateLimitDoesNotFloodAuditLog(t *testing.T) {
+	e := newEnv(t, Options{Handshakes: ratelimit.New(2, time.Minute, nil)})
+	for range 2 {
+		if _, _, err := e.dial(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 50 {
+		_, resp, err := e.dial(nil)
+		if err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("blocked attempt %d: err=%v resp=%v, want 429", i, err, resp)
+		}
+		if resp.Header.Get("Retry-After") == "" {
+			t.Fatalf("blocked attempt %d missing Retry-After", i)
+		}
+	}
+	count := 0
+	for _, ev := range e.events("") {
+		if ev == store.EvRateLimited {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("EvRateLimited audit rows = %d, want exactly 1", count)
+	}
+}
+
+type hookStore struct {
+	*store.Store
+	afterAuth func(store.Device)
+}
+
+func (s *hookStore) Authenticate(ctx context.Context, tok string) (store.Device, error) {
+	d, err := s.Store.Authenticate(ctx, tok)
+	if err == nil && s.afterAuth != nil {
+		s.afterAuth(d)
+	}
+	return d, err
+}
+
+func TestJoinRejectsPeerRevokedAfterAuthenticate(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "nw.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	cam, _, err := st.CreateCamera(context.Background(), "Kamar", "HP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreatePairing(context.Background(), cam, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	red, err := st.RedeemCode(context.Background(), p.Code, "Viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var hub *Hub
+	hs := &hookStore{
+		Store: st,
+		afterAuth: func(d store.Device) {
+			if d.ID == red.Device.ID {
+				_, _ = hub.RevokeOne(context.Background(), cam, d.ID, "127.0.0.1", "test")
+			}
+		},
+	}
+	hub = NewHub(hs, nil)
+	srv := httptest.NewServer(hub.Handler(Options{
+		OriginAllowed: func(string, *http.Request) bool { return true },
+	}))
+	t.Cleanup(srv.Close)
+
+	e := &env{t: t, st: st, dir: dir, hub: hub, srv: srv, cam: cam}
+	c, _, err := e.dial(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(map[string]any{"type": "auth", "token": red.Token})
+	// Must close with 4403 and must never receive auth_ok.
+	m, rerr := c.next(3 * time.Second)
+	if rerr == nil {
+		t.Fatalf("revoked peer received unexpected message %+v instead of close 4403", m)
+	}
+	if got := websocket.CloseStatus(rerr); got != CloseRevoked {
+		t.Fatalf("close status = %d (%v), want %d", got, rerr, CloseRevoked)
+	}
+	online, _ := hub.Presence(cam.RoomID)
+	if online[red.Device.ID] {
+		t.Fatal("revoked viewer remained in hub presence")
+	}
+}

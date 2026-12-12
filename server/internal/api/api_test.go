@@ -411,14 +411,104 @@ func TestBadTokensBlockTheIP(t *testing.T) {
 	f := setup(t, func(_ *config.Config, l *Limits, _ *turn.Provider) {
 		l.AuthFailures = ratelimit.New(3, time.Minute, nil)
 	})
+	camTok, _ := f.camera()
 	for range 3 {
 		if r := f.do("GET", "/api/v1/me", "nw1.dev_x.nope", nil); r.status != http.StatusUnauthorized {
 			t.Fatalf("bad token = %d", r.status)
 		}
 	}
-	camTok, _ := f.camera()
 	if r := f.do("GET", "/api/v1/me", camTok, nil); r.status != http.StatusTooManyRequests {
 		t.Fatalf("blocked IP got %d", r.status)
+	}
+}
+
+func TestRegisterCameraBlocksAfterEnrollFailures(t *testing.T) {
+	enroll := strings.Repeat("e", 32)
+	f := setup(t, func(c *config.Config, l *Limits, _ *turn.Provider) {
+		c.EnrollToken = enroll
+		l.AuthFailures = ratelimit.New(2, 5*time.Minute, nil)
+	})
+	body := map[string]string{"room_name": "Kamar", "device_name": "HP"}
+	for _, guess := range []string{"", "short"} {
+		if r := f.do("POST", "/api/v1/cameras", "", body, "X-Nookwatch-Enroll", guess); r.status != http.StatusUnauthorized {
+			t.Fatalf("bad enroll guess %q = %d, want 401", guess, r.status)
+		}
+	}
+	// Third attempt must be rate-limited even with the real token.
+	r := f.do("POST", "/api/v1/cameras", "", body, "X-Nookwatch-Enroll", enroll)
+	if r.status != http.StatusTooManyRequests || r.header.Get("Retry-After") == "" {
+		t.Fatalf("blocked enroll attempt = %d (Retry-After=%q), want 429", r.status, r.header.Get("Retry-After"))
+	}
+}
+
+func TestOriginAllowedEnforcesSchemeAndPublicURL(t *testing.T) {
+	reqFor := func(host string) *http.Request {
+		r := httptest.NewRequest("GET", "https://"+host+"/api/v1/me", nil)
+		r.Host = host
+		return r
+	}
+	s := &Server{cfg: config.Config{
+		PublicURL:      "https://nook.example",
+		AllowedOrigins: []string{"https://viewer.example"},
+	}}
+	for _, tc := range []struct {
+		origin string
+		host   string
+		want   bool
+	}{
+		{"https://nook.example", "nook.example", true},
+		{"https://viewer.example", "nook.example", true},
+		{"http://nook.example", "nook.example", false},
+		{"ftp://nook.example", "nook.example", false},
+		{"https://other.example", "other.example", false},
+		{"http://127.0.0.1:8080", "127.0.0.1:8080", true},
+		{"http://127.0.0.1:9999", "127.0.0.1:8080", false},
+		{"https://nook.example/path", "nook.example", false},
+	} {
+		if got := s.originAllowed(tc.origin, reqFor(tc.host)); got != tc.want {
+			t.Errorf("originAllowed(%q, host=%q) = %v, want %v", tc.origin, tc.host, got, tc.want)
+		}
+	}
+
+	// Without NW_PUBLIC_URL, same-host requires https for non-loopback.
+	sNoPub := &Server{cfg: config.Config{}}
+	if !sNoPub.originAllowed("https://self.example", reqFor("self.example")) {
+		t.Fatal("same-host https should be allowed when PublicURL is empty")
+	}
+	if sNoPub.originAllowed("http://self.example", reqFor("self.example")) {
+		t.Fatal("same-host http on non-loopback must be rejected")
+	}
+}
+
+func TestClientIPHeaderRejectsCommaAndGroupsIPv6(t *testing.T) {
+	s := &Server{cfg: config.Config{ClientIPHeader: "CF-Connecting-IP"}}
+	r := httptest.NewRequest("GET", "/api/v1/me", nil)
+	r.RemoteAddr = "127.0.0.1:54321"
+	r.Header.Set("CF-Connecting-IP", "2001:db8:1:2::1")
+	ip1 := s.clientIP(r)
+
+	r2 := httptest.NewRequest("GET", "/api/v1/me", nil)
+	r2.RemoteAddr = "127.0.0.1:54322"
+	r2.Header.Set("CF-Connecting-IP", "2001:db8:1:2:aaaa:bbbb::9")
+	ip2 := s.clientIP(r2)
+	if ip1 != "2001:db8:1:2::/64" || ip1 != ip2 {
+		t.Fatalf("IPv6 clientIP grouping failed: ip1=%q ip2=%q", ip1, ip2)
+	}
+
+	// Comma-separated or duplicate proxy headers fail safe to RemoteAddr.
+	rComma := httptest.NewRequest("GET", "/api/v1/me", nil)
+	rComma.RemoteAddr = "198.51.100.9:40000"
+	rComma.Header.Set("CF-Connecting-IP", "203.0.113.1, 198.51.100.9")
+	if got := s.clientIP(rComma); got != "198.51.100.9" {
+		t.Fatalf("comma header returned %q, want peer 198.51.100.9", got)
+	}
+
+	rMulti := httptest.NewRequest("GET", "/api/v1/me", nil)
+	rMulti.RemoteAddr = "198.51.100.9:40000"
+	rMulti.Header.Add("CF-Connecting-IP", "203.0.113.1")
+	rMulti.Header.Add("CF-Connecting-IP", "203.0.113.2")
+	if got := s.clientIP(rMulti); got != "198.51.100.9" {
+		t.Fatalf("multi header returned %q, want peer 198.51.100.9", got)
 	}
 }
 
@@ -477,6 +567,12 @@ func TestStaticSelfHost(t *testing.T) {
 	}
 	if r := f.do("GET", "/missing.js", "", nil); r.status != http.StatusNotFound {
 		t.Fatalf("missing file = %d", r.status)
+	}
+	if r := f.do("GET", "/%5C..%5Cetc%5Cpasswd", "", nil); r.status != http.StatusNotFound {
+		t.Fatalf("backslash traversal = %d, want 404", r.status)
+	}
+	if r := f.do("GET", "/assets%5Capp-1a2b.js", "", nil); r.status != http.StatusNotFound {
+		t.Fatalf("backslash asset = %d, want 404", r.status)
 	}
 	if r := f.do("GET", "/api/v1/nope", "", nil); r.status != http.StatusNotFound || r.errCode() != "not_found" {
 		t.Fatalf("unknown API = %d %s", r.status, r.raw)

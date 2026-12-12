@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/coder/websocket"
@@ -38,9 +39,9 @@ func (o *Options) defaults() {
 		o.ClientIP = func(r *http.Request) string {
 			host, _, err := net.SplitHostPort(r.RemoteAddr)
 			if err != nil {
-				return r.RemoteAddr
+				return ratelimit.NormalizeIP(r.RemoteAddr)
 			}
-			return host
+			return ratelimit.NormalizeIP(host)
 		}
 	}
 	if o.OriginAllowed == nil {
@@ -69,15 +70,25 @@ const maxMessage = 48 << 10
 // Handler returns the WebSocket endpoint.
 func (h *Hub) Handler(opts Options) http.Handler {
 	opts.defaults()
+	// Bound EvRateLimited rows written to the append-only SQLite audit log so
+	// repeated 429 requests from one IP cannot flood disk or the write queue.
+	rateAudit := ratelimit.New(1, time.Minute, nil)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := opts.ClientIP(r)
 		if origin := r.Header.Get("Origin"); origin != "" && !opts.OriginAllowed(origin, r) {
 			http.Error(w, "origin not allowed", http.StatusForbidden)
 			return
 		}
-		if !opts.Handshakes.Allow(ip) || opts.AuthFailures.Blocked(ip) {
-			h.flush(pending{{Event: store.EvRateLimited, Detail: "websocket handshake", IP: ip, UserAgent: r.UserAgent()}})
-			w.Header().Set("Retry-After", "60")
+		blocked := opts.AuthFailures.Blocked(ip)
+		if blocked || !opts.Handshakes.Allow(ip) {
+			if rateAudit.Allow(ip) {
+				h.flush(pending{{Event: store.EvRateLimited, Detail: "websocket handshake", IP: ip, UserAgent: r.UserAgent()}})
+			}
+			wait := opts.Handshakes.RetryAfter(ip)
+			if blocked {
+				wait = opts.AuthFailures.RetryAfter(ip)
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())))
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}
@@ -106,7 +117,12 @@ func (h *Hub) serve(conn *websocket.Conn, ip, ua string, opts Options) {
 		defer close(writerDone)
 		p.writeLoop(ctx, conn)
 	}()
-	h.join(p)
+	if !h.join(ctx, p) {
+		p.revoked.Store(true)
+		p.shutdown(CloseRevoked, "session revoked")
+		<-writerDone
+		return
+	}
 	_ = h.store.Touch(ctx, dev.ID)
 
 	h.readLoop(ctx, conn, p, opts)

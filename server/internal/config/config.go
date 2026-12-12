@@ -43,8 +43,13 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.EnrollToken != "" && len(c.EnrollToken) < 24 {
 		errs = append(errs, errors.New("NW_ENROLL_TOKEN must be at least 24 characters"))
 	}
-	if h := c.ClientIPHeader; h != "" && strings.ContainsAny(h, " :\r\n") {
-		errs = append(errs, errors.New("NW_CLIENT_IP_HEADER must be a bare header name"))
+	if h := c.ClientIPHeader; h != "" {
+		switch {
+		case strings.ContainsAny(h, " :\r\n"):
+			errs = append(errs, errors.New("NW_CLIENT_IP_HEADER must be a bare header name"))
+		case strings.EqualFold(h, "X-Forwarded-For") || strings.EqualFold(h, "Forwarded"):
+			errs = append(errs, errors.New("NW_CLIENT_IP_HEADER must be a single-IP header overwritten by the proxy (e.g. CF-Connecting-IP or X-Real-IP), not X-Forwarded-For"))
+		}
 	}
 
 	if v := strings.TrimSpace(getenv("NW_PUBLIC_URL")); v != "" {

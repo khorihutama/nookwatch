@@ -19,6 +19,10 @@ func staticHandler(dir string) http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET only")
 			return
 		}
+		if strings.Contains(r.URL.Path, "\\") {
+			http.NotFound(w, r)
+			return
+		}
 		p := path.Clean("/" + r.URL.Path)
 		fi, err := os.Stat(filepath.Join(dir, filepath.FromSlash(p)))
 		switch {
