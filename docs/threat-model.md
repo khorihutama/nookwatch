@@ -1,18 +1,19 @@
 # Nookwatch threat model
 
-Scope: the Go signaling server (`server/`), the viewer PWA (`web/`) and the
-protocol between them and the camera app (see `protocol.md`). The Android
-camera app is specified by the protocol but not yet part of this repository.
+Scope: the Go signaling server (`server/`), the viewer PWA (`web/`), the
+Android camera app (`android/`) and the protocol between them (see
+`protocol.md`).
 
 ## Assets
 
 | Asset | Where it lives | Why it matters |
 | --- | --- | --- |
 | Live video and audio of a child's room | camera and viewers only, never the server | privacy of the household |
-| Device tokens | camera storage, viewer `localStorage`; server keeps SHA-256 hashes | a token grants watching rights |
+| Device tokens | camera app: AES-256-GCM with an Android Keystore key; viewer `localStorage`; server keeps SHA-256 hashes | a token grants watching rights |
 | Pairing code and QR secret | camera screen for up to 120 s; server keeps hashes | grants a new viewer token once |
 | TURN provider keys | server environment variables | cost and abuse of relay quota |
-| BYO-TURN credentials | viewer `localStorage` only | the user's own relay account |
+| BYO-TURN credentials | viewer `localStorage`; camera app encrypted like the token | the user's own relay account |
+| Camera and microphone | the camera phone | must be on only while a paired viewer watches |
 | Audit log | SQLite, append-only | who watched and when |
 | Enrollment token | server environment, camera setup | controls who may create rooms |
 
@@ -84,6 +85,23 @@ flowchart LR
 - **Least data:** the server stores names, hashes, timestamps and audit
   events. No video, audio, SDP or TURN credential is stored.
 
+## Android camera app
+
+| Concern | Control | Residual risk |
+| --- | --- | --- |
+| Camera or microphone on without a viewer | A pure Kotlin state machine (`core/CameraController.kt`) opens capture only on `stream_start` from the server and closes every peer connection and the capturer on the last `stream_stop`, revoke-all, signaling loss, capture failure or thermal cutoff. `RtcEngine` creates the WebRTC factory, encoder, camera capturer and audio module per session and disposes all of them, so nothing stays allocated in standby. JVM tests walk 2,000 random events and check that capture is on exactly when a viewer is listed | Android shows its own camera and microphone indicators; the app cannot stop a compromised OS from using the hardware |
+| More than two viewers | The controller refuses a third `stream_start` locally, on top of the server limit | |
+| Listening port on the phone | Outbound only: one WSS to the server, ICE with UDP candidates; `tcpCandidatePolicy` is disabled so WebRTC opens no passive TCP socket; no server socket in the app | ICE binds ephemeral UDP ports for the media path, as any WebRTC client does |
+| Token theft from storage | Token and own TURN settings are encrypted with AES-256-GCM using a non-exportable Android Keystore key; `allowBackup` is off and data extraction rules exclude cloud backup and device transfer; a value that fails to decrypt is dropped | A rooted phone or malware with app-level access can use the key while the app runs |
+| Token in logs | The app never logs tokens, the QR URI or TURN credentials; log lines pass through `Redact` (tokens, `Bearer`, `k=` QR secret, JSON secret fields); `toString` of sessions, pairings and ICE entries redacts secrets; unit tests check this | |
+| Pairing code shoulder-surfing or screen capture | The pairing dialog sets `FLAG_SECURE` (no screenshots, recordings or recents thumbnail); the copied code is marked sensitive on Android 13+ | Someone in the room can still read the screen |
+| Cleartext traffic | Release builds deny cleartext everywhere through `network_security_config.xml`; the debug build allows HTTP only to `127.0.0.1` and `localhost` for `adb reverse`. The settings screen accepts only `https://`/`wss://`, or `http://`/`ws://` for loopback | |
+| Native client and `Origin` | The app sends no `Origin` header; browsers always send one for WebSocket, so the server's origin check still blocks cross-site pages | |
+| BYO-TURN reaching the server | Own TURN settings go only into the local `RTCConfiguration`; `ice-config` is a plain GET; unit tests check that no outgoing REST body, header, URL or WebSocket frame contains canary credentials | |
+| Overheating | Battery temperature from `ACTION_BATTERY_CHANGED`: at 43 °C the stream drops to 480p at 10 fps, at 46 °C camera, microphone and stream stop and the WSS closes (viewers see the camera go offline); it reconnects below 43 °C and returns to 720p below 41 °C. Limits are configurable from 30 to 60 °C | Battery temperature lags the camera module; thresholds are conservative defaults until measured on real phones |
+| App killed in the background | Foreground service of type `camera|microphone` started from the visible activity, with a permanent notification; the screen is kept on and dimmed | Some phone brands still kill foreground services; turning the screen off is not supported |
+| Revoked or replaced camera token | Close code `4401`/`4403` stops reconnecting and shows the revoked state; `4409` stops and offers a manual reconnect | |
+
 ## Deployment notes
 
 - Set `NW_ENROLL_TOKEN` (24+ random characters) on every server reachable from
@@ -116,15 +134,15 @@ scope:
 
 | Item | Topic | Where it is covered |
 | --- | --- | --- |
-| G1-1 | Android minimum SDK | Android app, not in this repository yet |
+| G1-1 | Android minimum SDK; camera and encoder on demand | `android/app/build.gradle.kts` (minSdk 26, targetSdk 35), `android/.../core/CameraController.kt`, `android/.../rtc/RtcEngine.kt`, `CameraControllerTest` |
 | G1-2 | WS auth, per-message authorization, rate limits, audit, revoke | `server/internal/signal`, `server/internal/api`, `server/internal/store` and their tests |
 | G1-3 | Configurable signaling URL; BYO-TURN client-only; no credentials in logs or database | `web/src/components/NetworkPanel.tsx`, `web/src/lib/storage.ts`, `web/src/lib/ice.ts`, end-to-end BYO-TURN test |
 | G1-4 | TURN adapters and URI validation | `server/internal/turn`, `web/src/lib/validate.ts` |
-| G1-5 | No default credentials; camera has no listening port; WSS; DTLS-SRTP | `server/internal/config`, protocol design, PWA URL checks |
-| G1-6 | One camera, two viewers, start/stop, unauthorized refused, revoke | hub tests and the end-to-end flow with the camera simulator |
-| G1-7 | Same Wi-Fi uses a direct path, read from ICE statistics | `web/src/lib/icePath.ts`, end-to-end "P2P lokal" check |
+| G1-5 | No default credentials; camera has no listening port; WSS; DTLS-SRTP | `server/internal/config`, protocol design, PWA URL checks, Android network security config and `RtcEngine` (outbound only, TCP candidates off) |
+| G1-6 | One camera, two viewers, start/stop, unauthorized refused, revoke | hub tests, the end-to-end flow with the camera simulator, `CameraControllerTest` |
+| G1-7 | Same Wi-Fi uses a direct path, read from ICE statistics | `web/src/lib/icePath.ts`, end-to-end "P2P lokal" check; the camera app reads the nominated candidate pair in `RtcEngine.pollPaths` |
 | G1-8 | Browsers, audio after a user gesture, Wake Lock | `web/src/lib/viewer.ts`, `web/src/lib/wakeLock.ts` |
-| G1-9 | Phone model and thermal behaviour | needs real devices |
+| G1-9 | Phone model and thermal behaviour | battery, charging and temperature shown in the app; throttle and cutoff in `core/Thermal.kt` with `ThermalGuardTest`; measurements on real phones still needed |
 | G1-10 | Negative tests | store, signal, api, turn and end-to-end tests |
 | G1-11 | Revoke closes WebSocket and peer connection; rate limits | hub tests and the end-to-end revoke step |
 | G1-12 | Threat model, findings, secret check, rollback | this document |
@@ -132,8 +150,11 @@ scope:
 
 ## Not yet verified
 
-- The Android camera app and its behaviour on real phones (battery, heat,
-  background limits).
+- The Android camera app on real phones: real camera and hardware encoder,
+  battery drain and heat over hours (D7), background limits of specific
+  phone brands, and a direct LAN path between a phone and the PWA. The JVM
+  tests cover the state machine, thermal guard, validation, protocol and
+  REST/WebSocket clients, not the device.
 - Real iOS Safari, including Wake Lock in standalone mode and audio unlock.
 - TURN relays with real provider accounts and viewing across different
   networks or strict NAT.

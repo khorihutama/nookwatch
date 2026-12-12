@@ -14,10 +14,11 @@ replace direct supervision.
 | --- | --- |
 | `server/` | Go signaling server with SQLite: pairing, device tokens, WebSocket signaling, rate limits, append-only audit log, TURN credential providers |
 | `web/` | Viewer PWA (React, TypeScript, Vite): pairing, live view, sessions and audit, network settings |
+| `android/` | Camera app (Kotlin, Android 8.0 / API 26 and newer, targets API 35): registration, QR pairing, on-demand WebRTC camera, foreground service, network and thermal settings |
 | `docs/` | `protocol.md` (REST, WebSocket and audit contract) and `threat-model.md` |
 
-The Android camera app is not in this repository yet. A camera simulator under
-`web/e2e/harness/` plays its role in the end-to-end tests.
+A camera simulator under `web/e2e/harness/` plays the camera's role in the
+browser end-to-end tests.
 
 ## How it works
 
@@ -77,6 +78,65 @@ pnpm dev        # http://localhost:5173, proxies /api to 127.0.0.1:8080
 pnpm build      # writes web/dist for the Go server to serve
 ```
 
+## Build the camera app
+
+Requires JDK 17 or newer (21 recommended) and the Android SDK. The Gradle
+wrapper downloads Gradle 9.6.1 (checksum pinned) and the Android Gradle plugin
+installs the missing SDK packages when their licenses are accepted.
+
+```sh
+cd android
+./gradlew :app:assembleDebug      # app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:testDebugUnitTest  # JVM unit tests, no phone needed
+./gradlew :app:lintDebug          # lint errors fail the build
+```
+
+On Windows use `gradlew.bat` with `JAVA_HOME` and `ANDROID_HOME` set.
+
+### Using the camera app
+
+1. Open the app on the spare phone, enter the server URL (`https://` or
+   `wss://`), a room name, a camera name and, if the server sets
+   `NW_ENROLL_TOKEN`, the enrollment token. The app registers with
+   `POST /api/v1/cameras` and keeps the device token encrypted with a key from
+   the Android Keystore.
+2. Allow camera, microphone and notifications. The app runs a foreground
+   service with a permanent notification that says whether the camera is in
+   standby or being watched, and how many viewers are connected.
+3. Tap **Tampilkan QR pairing** and scan the QR code from the viewer PWA, or
+   type the 6-digit code. The dialog counts down and offers **Buat kode baru**
+   when the code expires.
+4. In standby the camera, microphone and video encoder are off; only the
+   outbound WebSocket to the server stays open. When a paired viewer presses
+   **Mulai Pantau**, the app opens the camera and sends one WebRTC offer per
+   viewer (at most two, sharing one camera). When the last viewer stops, leaves
+   or is revoked, the app closes every peer connection and releases the camera
+   and microphone.
+5. **Cabut semua sesi** revokes every viewer after one confirmation and turns
+   the camera off at once.
+
+The screen stays on and dims after 20 seconds without a touch, so the phone
+can sit on a charger as a camera. Android may still stop the app if the
+screen is turned off by the user or by an aggressive battery saver on some
+phone brands; keep the app open on its camera screen.
+
+**Jaringan** holds the server status, an optional own TURN server (`stun:`,
+`stuns:`, `turn:`, `turns:`; username and credential only for `turn:` and
+`turns:`) and the temperature limits. Own TURN settings are stored encrypted
+on the phone and never sent to the server; they are merged with the server's
+`ice-config` the same way the viewer PWA does.
+
+The battery temperature is checked on every battery update. From 43 °C the
+stream drops from 720p at 20 fps to 480p at 10 fps and the screen band turns
+clay. From 46 °C the camera, microphone and stream stop and the app
+disconnects until the phone cools below 43 °C. Both limits can be changed in
+**Jaringan**.
+
+For development against a server on your computer, run
+`adb reverse tcp:8080 tcp:8080` and use `http://127.0.0.1:8080`. Plain HTTP is
+allowed only for `127.0.0.1` and `localhost`, and only in debug builds; release
+builds accept TLS only.
+
 ## Tests
 
 ```sh
@@ -91,6 +151,10 @@ pnpm typecheck
 pnpm test
 pnpm build
 pnpm e2e        # builds and starts the Go server, then runs Playwright
+
+# camera app
+cd android
+./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
 On Windows, run the Go commands inside WSL. `pnpm e2e` starts the Go server
@@ -107,6 +171,9 @@ camera and microphone.
 - Revoking a device invalidates its token and closes its live session at once.
 - Logs and the audit trail never contain tokens, pairing secrets or TURN
   credentials.
+- The camera app opens no listening port, keeps its token and own TURN
+  settings encrypted with an Android Keystore key, excludes them from backups,
+  and hides the pairing dialog from screenshots and screen recording.
 
 See [docs/threat-model.md](docs/threat-model.md) for the full threat model,
 residual risks and rollback steps.
