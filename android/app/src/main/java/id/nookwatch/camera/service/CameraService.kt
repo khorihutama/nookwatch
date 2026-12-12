@@ -43,6 +43,7 @@ import id.nookwatch.camera.net.SignalingClient
 import id.nookwatch.camera.net.describe
 import id.nookwatch.camera.rtc.RtcEngine
 import id.nookwatch.camera.store.SecureStore
+import id.nookwatch.camera.ui.LocaleHelper
 import id.nookwatch.camera.ui.MainActivity
 import java.net.InetAddress
 import java.util.concurrent.Executors
@@ -112,6 +113,19 @@ class CameraService : Service() {
 
     private val battery = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = onBattery(intent)
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LocaleHelper.wrap(newBase))
+    }
+
+    private fun localized(): Context = LocaleHelper.wrap(this)
+
+    fun refreshLocale() {
+        main.post {
+            createChannel()
+            updateNotification(state)
+        }
     }
 
     override fun onCreate() {
@@ -430,7 +444,7 @@ class CameraService : Service() {
                 v.isEmpty() -> null
                 v.any { it == "TURN" } -> "TURN"
                 v.any { it == "STUN" } -> "STUN"
-                else -> "P2P lokal"
+                else -> "P2P"
             }
         }
         val sigStatus = signaling?.status ?: if (localServer?.port?.let { it > 0 } == true && controller.state.thermal != ThermalLevel.CUTOFF) {
@@ -450,9 +464,10 @@ class CameraService : Service() {
     // ---------- notification ----------
 
     private fun createChannel() {
+        val ctx = localized()
         val nm = getSystemService(NotificationManager::class.java)
-        val ch = NotificationChannel(CHANNEL, getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW).apply {
-            description = getString(R.string.notif_channel_desc)
+        val ch = NotificationChannel(CHANNEL, ctx.getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW).apply {
+            description = ctx.getString(R.string.notif_channel_desc)
             setShowBadge(false)
         }
         nm.createNotificationChannel(ch)
@@ -475,19 +490,20 @@ class CameraService : Service() {
     }
 
     private fun notification(s: UnitState): Notification {
+        val ctx = localized()
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val c = s.controller
         val (title, text) = when {
-            c.thermal == ThermalLevel.CUTOFF -> getString(R.string.notif_cutoff_title) to getString(R.string.notif_cutoff_text)
-            c.live -> getString(R.string.notif_live_title, c.viewers.size, Protocol.MAX_VIEWERS) to
-                if (c.thermal == ThermalLevel.THROTTLE) getString(R.string.notif_live_hot) else getString(R.string.notif_live_text)
-            s.tokenDead -> getString(R.string.notif_revoked_title) to getString(R.string.notif_revoked_text)
-            c.link != CameraController.Link.ONLINE -> getString(R.string.notif_offline_title) to getString(R.string.notif_offline_text)
-            s.localHost && !s.localUrl.isNullOrEmpty() -> getString(R.string.notif_standby_title) to getString(R.string.notif_standby_local, s.localUrl)
-            else -> getString(R.string.notif_standby_title) to getString(R.string.notif_standby_text)
+            c.thermal == ThermalLevel.CUTOFF -> ctx.getString(R.string.notif_cutoff_title) to ctx.getString(R.string.notif_cutoff_text)
+            c.live -> ctx.getString(R.string.notif_live_title, c.viewers.size, Protocol.MAX_VIEWERS) to
+                if (c.thermal == ThermalLevel.THROTTLE) ctx.getString(R.string.notif_live_hot) else ctx.getString(R.string.notif_live_text)
+            s.tokenDead -> ctx.getString(R.string.notif_revoked_title) to ctx.getString(R.string.notif_revoked_text)
+            c.link != CameraController.Link.ONLINE -> ctx.getString(R.string.notif_offline_title) to ctx.getString(R.string.notif_offline_text)
+            s.localHost && !s.localUrl.isNullOrEmpty() -> ctx.getString(R.string.notif_standby_title) to ctx.getString(R.string.notif_standby_local, s.localUrl)
+            else -> ctx.getString(R.string.notif_standby_title) to ctx.getString(R.string.notif_standby_text)
         }
         val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(if (c.live) R.drawable.ic_stat_live else R.drawable.ic_stat_standby)
@@ -503,7 +519,7 @@ class CameraService : Service() {
                 this, 1, Intent(this, CameraService::class.java).setAction(ACTION_REVOKE_ALL),
                 PendingIntent.FLAG_IMMUTABLE,
             )
-            b.addAction(Notification.Action.Builder(null, getString(R.string.revoke_all), revoke).build())
+            b.addAction(Notification.Action.Builder(null, ctx.getString(R.string.revoke_all), revoke).build())
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)

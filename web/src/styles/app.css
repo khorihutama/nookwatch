@@ -247,6 +247,43 @@ svg {
   white-space: nowrap;
 }
 
+.lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  flex: 0 0 auto;
+}
+
+.lang-toggle__btn {
+  min-width: 34px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-tag);
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.lang-toggle__btn:hover {
+  color: var(--text);
+}
+
+.lang-toggle__btn.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
 [data-global-state="off"] .topbar__status .dot {
   background: var(--ok);
 }
@@ -1545,6 +1582,17 @@ h3 {
     gap: 10px;
   }
 
+  .topbar__status {
+    font-size: 11px;
+    gap: 6px;
+  }
+
+  .lang-toggle__btn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0 7px;
+  }
+
   
 
   
@@ -1579,6 +1627,25 @@ h3 {
 
   .wordmark {
     font-size: 18px;
+  }
+
+  .topbar__inner {
+    gap: 10px;
+  }
+
+  .topbar__right {
+    gap: 8px;
+  }
+
+  .topbar__status {
+    font-size: 10.5px;
+  }
+
+  .lang-toggle__btn {
+    min-width: 30px;
+    min-height: 32px;
+    padding: 0 6px;
+    font-size: 10.5px;
   }
 
   .tab {

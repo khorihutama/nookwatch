@@ -133,7 +133,7 @@ class ApiClientTest {
             fail("expected ApiException")
         } catch (e: ApiException) {
             assertEquals(0, e.status)
-            assertEquals("Server tidak terjangkau. Periksa jaringan dan URL server.", describe(e))
+            assertEquals("Unable to reach server. Check your network and server URL.", describe(e))
         }
     }
 

@@ -50,12 +50,13 @@ describe("Api", () => {
     expect(init.credentials).toBe("omit");
     expect(init.headers).toEqual({ Authorization: "Bearer nw1.dev_a.s" });
   });
-  it("maps server errors to codes and Indonesian text", async () => {
+  it("maps server errors to codes and localised text (default English + Indonesian)", async () => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ error: { code: "pairing_expired", message: "pairing code expired" } }), { status: 410 }));
     const err = await new Api("", null, fetchFn).redeem({ code: "123456", device_name: "X" }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).code).toBe("pairing_expired");
-    expect(describeError(err)).toContain("kedaluwarsa");
+    expect(describeError(err)).toContain("expired");
+    expect(describeError(err, "id")).toContain("kedaluwarsa");
   });
   it("reports network failures", async () => {
     const fetchFn = vi.fn(async () => {

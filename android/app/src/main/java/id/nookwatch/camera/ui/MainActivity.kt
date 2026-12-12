@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
@@ -27,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import id.nookwatch.camera.R
+import id.nookwatch.camera.core.AppLanguage
 import id.nookwatch.camera.core.CameraController
 import id.nookwatch.camera.core.CameraSession
 import id.nookwatch.camera.core.DeviceView
@@ -46,7 +48,6 @@ import id.nookwatch.camera.host.LocalHub
 import id.nookwatch.camera.host.LocalSqliteStore
 import id.nookwatch.camera.net.ApiClient
 import id.nookwatch.camera.net.SignalingClient
-import id.nookwatch.camera.net.describe
 import id.nookwatch.camera.service.CameraService
 import id.nookwatch.camera.service.UnitState
 import id.nookwatch.camera.store.SecureStore
@@ -85,15 +86,57 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LocaleHelper.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         store = SecureStore(this)
         content = findViewById(R.id.content)
+        bindLanguageToggle()
         findViewById<Button>(R.id.nav_settings).setOnClickListener {
             show(if (screen == UnitScreen.SETTINGS) UnitScreen.CAMERA else UnitScreen.SETTINGS)
         }
-        show(if (store.session() == null) UnitScreen.SETUP else UnitScreen.CAMERA)
+        val restored = savedInstanceState?.getString(STATE_SCREEN)?.let { runCatching { UnitScreen.valueOf(it) }.getOrNull() }
+        val initial = when {
+            store.session() == null -> UnitScreen.SETUP
+            restored == UnitScreen.SETTINGS -> UnitScreen.SETTINGS
+            else -> UnitScreen.CAMERA
+        }
+        show(initial)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_SCREEN, screen.name)
+    }
+
+    private fun bindLanguageToggle() {
+        val en = findViewById<Button>(R.id.lang_en)
+        val id = findViewById<Button>(R.id.lang_id)
+        val current = LocaleHelper.current(this)
+        fun style(btn: Button, active: Boolean) {
+            btn.isSelected = active
+            if (active) {
+                btn.setBackgroundResource(R.drawable.bg_tag_live)
+                btn.setTextColor(getColor(R.color.lantern_ink))
+            } else {
+                btn.background = null
+                btn.setTextColor(getColor(R.color.fog_500))
+            }
+        }
+        style(en, current == AppLanguage.EN)
+        style(id, current == AppLanguage.ID)
+        en.setOnClickListener { switchLanguage(AppLanguage.EN) }
+        id.setOnClickListener { switchLanguage(AppLanguage.ID) }
+    }
+
+    private fun switchLanguage(target: AppLanguage) {
+        if (!LocaleHelper.select(this, target)) return
+        service?.refreshLocale()
+        recreate()
     }
 
     override fun onStart() {
@@ -239,12 +282,12 @@ class MainActivity : Activity() {
         fun validateRemote(): Triple<String, String, String>? {
             val o = checkSignalingUrl(server.text.toString())
             val r = checkName(room.text.toString(), getString(R.string.label_room_name))
-            val d = checkName(device.text.toString())
+            val d = checkName(device.text.toString(), getString(R.string.label_device_name))
             val e = checkEnrollToken(enroll.text.toString())
-            fieldError(v, R.id.server_error, server, (o as? OriginCheck.Fail)?.message)
-            fieldError(v, R.id.room_error, room, (r as? NameCheck.Fail)?.message)
-            fieldError(v, R.id.device_error, device, (d as? NameCheck.Fail)?.message)
-            fieldError(v, R.id.enroll_error, enroll, e)
+            fieldError(v, R.id.server_error, server, formatValidation((o as? OriginCheck.Fail)?.issue))
+            fieldError(v, R.id.room_error, room, formatValidation((r as? NameCheck.Fail)?.issue))
+            fieldError(v, R.id.device_error, device, formatValidation((d as? NameCheck.Fail)?.issue))
+            fieldError(v, R.id.enroll_error, enroll, formatValidation(e))
             if (o !is OriginCheck.Ok || r !is NameCheck.Ok || d !is NameCheck.Ok || e != null) return null
             return Triple(o.origin, r.name, d.name)
         }
@@ -252,9 +295,9 @@ class MainActivity : Activity() {
         button.setOnClickListener {
             if (localMode.isChecked) {
                 val r = checkName(room.text.toString(), getString(R.string.label_room_name))
-                val d = checkName(device.text.toString())
-                fieldError(v, R.id.room_error, room, (r as? NameCheck.Fail)?.message)
-                fieldError(v, R.id.device_error, device, (d as? NameCheck.Fail)?.message)
+                val d = checkName(device.text.toString(), getString(R.string.label_device_name))
+                fieldError(v, R.id.room_error, room, formatValidation((r as? NameCheck.Fail)?.issue))
+                fieldError(v, R.id.device_error, device, formatValidation((d as? NameCheck.Fail)?.issue))
                 if (r !is NameCheck.Ok || d !is NameCheck.Ok) {
                     status.setText(R.string.check_fields)
                     return@setOnClickListener
@@ -293,7 +336,7 @@ class MainActivity : Activity() {
                         enroll.setText("")
                         show(UnitScreen.CAMERA)
                         ensurePermissionsThenStart()
-                    }.onFailure { status.text = describe(it) }
+                    }.onFailure { status.text = describeApiError(it) }
                 }
             }
         }
@@ -431,7 +474,15 @@ class MainActivity : Activity() {
             if (s.localHost && !s.localUrl.isNullOrEmpty()) add(s.localUrl)
             add(c.profile.label)
             add(getString(R.string.fact_media))
-            if (c.live) add(s.path ?: getString(R.string.fact_path_checking))
+            if (c.live) {
+                add(
+                    when (s.path) {
+                        "P2P" -> getString(R.string.path_p2p_local)
+                        null -> getString(R.string.fact_path_checking)
+                        else -> s.path
+                    },
+                )
+            }
             s.batteryPct?.let { add(getString(if (s.charging) R.string.fact_battery_charging else R.string.fact_battery, it)) }
             s.tempC?.let { add(getString(R.string.fact_temp, temp)) }
         }
@@ -508,7 +559,7 @@ class MainActivity : Activity() {
             .setMessage(R.string.revoke_all_body)
             .setPositiveButton(R.string.revoke_all_confirm) { _, _ ->
                 service?.revokeAll { r ->
-                    note = r.fold({ getString(R.string.revoked_n, it) }, { describe(it) })
+                    note = r.fold({ getString(R.string.revoked_n, it) }, { describeApiError(it) })
                     refreshDevices()
                 }
             }
@@ -574,7 +625,7 @@ class MainActivity : Activity() {
                 ui.post {
                     serverStatus.text = r.fold(
                         { ok -> getString(if (ok) R.string.server_ok else R.string.server_not_ok, Uri.parse(origin).host) },
-                        { describe(it) },
+                        { describeApiError(it) },
                     )
                 }
             }
@@ -603,9 +654,9 @@ class MainActivity : Activity() {
 
         fun check(): Boolean {
             val e = checkTurnForm(sw.isChecked, urls.text.toString(), user.text.toString(), cred.text.toString())
-            fieldError(v, R.id.turn_urls_error, urls, e.urls)
-            fieldError(v, R.id.turn_username_error, user, e.username)
-            fieldError(v, R.id.turn_credential_error, cred, e.credential)
+            fieldError(v, R.id.turn_urls_error, urls, formatValidation(e.urls))
+            fieldError(v, R.id.turn_username_error, user, formatValidation(e.username))
+            fieldError(v, R.id.turn_credential_error, cred, formatValidation(e.credential))
             return e.isEmpty
         }
 
@@ -657,7 +708,7 @@ class MainActivity : Activity() {
                 throttle.text.toString().replace(',', '.').toDoubleOrNull() ?: Double.NaN,
                 cutoff.text.toString().replace(',', '.').toDoubleOrNull() ?: Double.NaN,
             )
-            val err = c.validate()
+            val err = formatThermalError(c.validate())
             fieldError(v, R.id.thermal_error, cutoff, err)
             if (err != null) return@setOnClickListener
             store.saveThermal(c)
@@ -719,6 +770,7 @@ class MainActivity : Activity() {
     }
 
     private companion object {
+        const val STATE_SCREEN = "unit_screen"
         const val REQ_PERMS = 7
         const val DIM_AFTER_MS = 20_000L
         const val BRIGHT_STANDBY = 0.01f

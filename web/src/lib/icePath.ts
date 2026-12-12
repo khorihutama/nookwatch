@@ -2,6 +2,8 @@
 // whether media flows directly on the LAN, through a NAT via STUN, or
 // through a TURN relay (the server's or the user's own).
 
+import { DEFAULT_LANG, translate, type Lang, type MessageKey } from "./i18n";
+
 export type PathKind = "p2p" | "stun" | "turn" | "custom";
 
 export interface CandidateInfo {
@@ -30,10 +32,21 @@ export function isLocalAddress(a: string | undefined): boolean {
 // behind mDNS names; with a private address it is still a direct LAN path.
 const direct = (c: CandidateInfo): boolean => c.candidateType === "host" || (c.candidateType === "prflx" && isLocalAddress(c.address));
 
+const PATH_KEY: Record<PathKind, MessageKey> = {
+  p2p: "pathP2p",
+  stun: "pathStun",
+  turn: "pathTurn",
+  custom: "pathCustom",
+};
+
+export function pathLabel(kind: PathKind, lang: Lang = DEFAULT_LANG): string {
+  return translate(lang, PATH_KEY[kind]);
+}
+
 export const PATH_LABEL: Record<PathKind, string> = {
-  p2p: "P2P lokal",
+  p2p: "Local P2P",
   stun: "STUN",
-  turn: "TURN default",
+  turn: "Default TURN",
   custom: "Custom TURN",
 };
 

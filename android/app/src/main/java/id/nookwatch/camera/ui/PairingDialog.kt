@@ -24,7 +24,6 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import id.nookwatch.camera.R
 import id.nookwatch.camera.core.Pairing
 import id.nookwatch.camera.core.PairingFormat
-import id.nookwatch.camera.net.describe
 
 /**
  * Pairing dialog: shows a locally rendered QR code, the six-digit backup code
@@ -112,7 +111,7 @@ class PairingDialog(
                 code.contentDescription = p.code.toCharArray().joinToString(" ")
                 status.text = ""
             }.onFailure { e ->
-                status.text = describe(e)
+                status.text = context.describeApiError(e)
             }
             render()
         }

@@ -1,5 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { Api, describeError } from "../lib/api";
+import { translate, type Lang } from "../lib/i18n";
+import { useI18n } from "../lib/i18nContext";
 import { parsePairHash, parsePairInput, type PairInput } from "../lib/pairing";
 import type { Session } from "../lib/storage";
 import { checkDeviceName } from "../lib/validate";
@@ -12,25 +14,28 @@ interface Props {
   onPaired: (s: Session) => void;
 }
 
-function defaultName(): string {
-  const ua = navigator.userAgent;
-  const device = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "PC" : "Perangkat";
+function defaultName(lang: Lang): string {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const fallback = translate(lang, "defaultDeviceFallback");
+  const device = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "PC" : fallback;
   const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
   return `${device} · ${browser}`;
 }
 
 export function PairPanel({ server, onPaired }: Props) {
+  const { lang, t } = useI18n();
   const ids = { pair: useId(), pairHint: useId(), pairErr: useId(), name: useId(), nameHint: useId(), nameErr: useId() };
   const [input, setInput] = useState("");
-  const [name, setName] = useState(defaultName);
-  const [inputError, setInputError] = useState<string | null>(null);
-  const [nameError, setNameError] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [name, setName] = useState(() => defaultName(lang));
+  const [inputTouched, setInputTouched] = useState(false);
+  const [nameTouched, setNameTouched] = useState(false);
+  const [formErrObj, setFormErrObj] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [fromLink, setFromLink] = useState(false);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
     const h = parsePairHash(window.location.hash);
     if (!h) return;
     setInput(h.uri);
@@ -38,17 +43,21 @@ export function PairPanel({ server, onPaired }: Props) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
   }, []);
 
-  const parsed = input.trim() ? parsePairInput(input) : null;
+  const parsed = input.trim() ? parsePairInput(input, lang) : null;
   const qrServer = parsed?.ok && parsed.value.kind === "qr" ? parsed.value.server : null;
   const target = qrServer ?? server;
+  const inputError = inputTouched ? (() => { const p = parsePairInput(input, lang); return p.ok ? null : p.message; })() : null;
+  const nameError = nameTouched ? (() => { const n = checkDeviceName(name, lang); return n.ok ? null : n.message; })() : null;
+  const formError = formErrObj ? describeError(formErrObj, lang) : null;
+  const hostDisplay = target ? new URL(target).host : typeof location !== "undefined" ? location.host : "localhost";
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setFormError(null);
-    const p = parsePairInput(input);
-    const n = checkDeviceName(name);
-    setInputError(p.ok ? null : p.message);
-    setNameError(n.ok ? null : n.message);
+    setFormErrObj(null);
+    setInputTouched(true);
+    setNameTouched(true);
+    const p = parsePairInput(input, lang);
+    const n = checkDeviceName(name, lang);
     if (!p.ok || !n.ok) return;
     await redeem(p.value, n.name);
   }
@@ -64,7 +73,7 @@ export function PairPanel({ server, onPaired }: Props) {
           : await api.redeem({ pairing_id: p.pairingId, secret: p.secret, device_name: deviceName });
       onPaired({ token: r.token, deviceId: r.device_id, deviceName, roomId: r.room_id, roomName: r.room_name, server: origin });
     } catch (err) {
-      setFormError(describeError(err));
+      setFormErrObj(err);
     } finally {
       setBusy(false);
     }
@@ -73,20 +82,20 @@ export function PairPanel({ server, onPaired }: Props) {
   return (
     <section className="panel" aria-labelledby="pair-title">
       <div className="panel__head">
-        <p className="kicker">Pairing perangkat</p>
-        <h2 id="pair-title">Pasangkan viewer ini</h2>
-        <p className="lede">Buka QR pairing di HP kamera, lalu pindai atau tempel isinya di sini. Kode berlaku sekali pakai dan cepat kedaluwarsa.</p>
+        <p className="kicker">{t("pairKicker")}</p>
+        <h2 id="pair-title">{t("pairTitle")}</h2>
+        <p className="lede">{t("pairLede")}</p>
       </div>
 
       <div className="net-layout">
         <form className="sheet net-form" onSubmit={submit} noValidate aria-busy={busy}>
           <header className="sheet__head">
-            <h3>Kode dari HP kamera</h3>
-            <span className="tag">Sekali pakai</span>
+            <h3>{t("pairCardTitle")}</h3>
+            <span className="tag">{t("pairTagOneTime")}</span>
           </header>
 
           <div className="field">
-            <label htmlFor={ids.pair}>Isi QR atau kode 6 digit</label>
+            <label htmlFor={ids.pair}>{t("pairInputLabel")}</label>
             <div className="field__with-button">
               <input
                 id={ids.pair}
@@ -95,24 +104,26 @@ export function PairPanel({ server, onPaired }: Props) {
                 autoComplete="off"
                 spellCheck={false}
                 inputMode="text"
-                placeholder="482 913 atau nookwatch://pair?..."
+                placeholder={t("pairInputPlaceholder")}
                 value={input}
                 aria-invalid={inputError ? true : undefined}
                 aria-describedby={`${ids.pairHint} ${ids.pairErr}`}
                 onChange={(e) => setInput(e.target.value)}
-                onBlur={() => input.trim() && setInputError(parsed && !parsed.ok ? parsed.message : null)}
+                onBlur={() => input.trim() && setInputTouched(true)}
               />
               {scanSupported() && (
                 <button type="button" className="btn btn--sm btn--ghost" onClick={() => setScanning(true)}>
                   <Icon name="scan" />
-                  <span>Pindai QR</span>
+                  <span>{t("pairScanButton")}</span>
                 </button>
               )}
             </div>
             <p className="field-hint" id={ids.pairHint}>
               {scanSupported()
-                ? "Pindai QR dengan kamera perangkat ini, atau ketik kode cadangan."
-                : typeof window !== "undefined" && !window.isSecureContext ? "Di alamat HTTP lokal, pindai QR memakai kamera bawaan HP atau ketik kode cadangan 6 digit." : "Browser ini belum bisa memindai QR. Ketik kode cadangan 6 digit atau tempel isi QR."}
+                ? t("pairHintSupported")
+                : typeof window !== "undefined" && !window.isSecureContext
+                  ? t("pairHintLocalHttp")
+                  : t("pairHintUnsupported")}
             </p>
             <p className="field-error" id={ids.pairErr} hidden={!inputError}>
               {inputError}
@@ -120,7 +131,7 @@ export function PairPanel({ server, onPaired }: Props) {
           </div>
 
           <div className="field">
-            <label htmlFor={ids.name}>Nama perangkat viewer</label>
+            <label htmlFor={ids.name}>{t("pairDeviceNameLabel")}</label>
             <input
               id={ids.name}
               name="deviceName"
@@ -131,13 +142,10 @@ export function PairPanel({ server, onPaired }: Props) {
               aria-invalid={nameError ? true : undefined}
               aria-describedby={`${ids.nameHint} ${ids.nameErr}`}
               onChange={(e) => setName(e.target.value)}
-              onBlur={() => {
-                const n = checkDeviceName(name);
-                setNameError(n.ok ? null : n.message);
-              }}
+              onBlur={() => setNameTouched(true)}
             />
             <p className="field-hint" id={ids.nameHint}>
-              Nama ini muncul di daftar sesi dan audit.
+              {t("pairDeviceNameHint")}
             </p>
             <p className="field-error" id={ids.nameErr} hidden={!nameError}>
               {nameError}
@@ -145,40 +153,40 @@ export function PairPanel({ server, onPaired }: Props) {
           </div>
 
           <p className="form-help mono" data-testid="pair-server">
-            Server: {target ? new URL(target).host : location.host}
-            {qrServer && qrServer !== server ? " · dari QR" : ""}
+            {t("pairServerPrefix", { host: hostDisplay })}
+            {qrServer && qrServer !== server ? t("pairServerFromQr") : ""}
           </p>
 
           <div className="form-actions">
             <button type="submit" className="btn btn--primary" disabled={busy}>
-              {busy ? "Memasangkan…" : "Pasangkan perangkat"}
+              {busy ? t("pairSubmitting") : t("pairSubmit")}
             </button>
           </div>
           <p className={formError ? "form-status is-warn" : "form-status"} role="status" aria-live="polite">
-            {formError ?? (fromLink ? "Kode QR dari tautan sudah terisi. Ketuk Pasangkan perangkat." : "")}
+            {formError ?? (fromLink ? t("pairLinkPrefilled") : "")}
           </p>
         </form>
 
         <aside className="net-side">
           <section className="sheet sheet--quiet">
             <header className="sheet__head">
-              <h3>Yang terjadi saat pairing</h3>
+              <h3>{t("pairSideTitle")}</h3>
             </header>
             <ul className="checklist">
               <li>
                 <Icon name="check" />
-                <span>Server memberi perangkat ini token acak yang hanya berlaku di ruang kamera ini.</span>
+                <span>{t("pairSideCheck1")}</span>
               </li>
               <li>
                 <Icon name="check" />
-                <span>Kode dan QR langsung hangus setelah dipakai atau setelah waktunya habis.</span>
+                <span>{t("pairSideCheck2")}</span>
               </li>
               <li>
                 <Icon name="check" />
-                <span>Kamera tetap mati sampai kamu menekan Mulai Pantau.</span>
+                <span>{t("pairSideCheck3")}</span>
               </li>
             </ul>
-            <p className="note">Token disimpan di browser ini. Pengaturan TURN pribadimu tidak ikut dikirim.</p>
+            <p className="note">{t("pairSideNote")}</p>
           </section>
         </aside>
       </div>
@@ -189,8 +197,7 @@ export function PairPanel({ server, onPaired }: Props) {
           onResult={(text) => {
             setScanning(false);
             setInput(text);
-            const p = parsePairInput(text);
-            setInputError(p.ok ? null : p.message);
+            setInputTouched(true);
           }}
         />
       )}

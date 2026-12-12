@@ -75,11 +75,11 @@ async function openViewer(browser: Browser, viewport = { width: 1280, height: 86
 }
 
 async function pair(v: Viewer, input: string, name: string) {
-  await v.page.getByLabel("Isi QR atau kode 6 digit").fill(input);
-  await v.page.getByLabel("Nama perangkat viewer").fill(name);
-  await v.page.getByRole("button", { name: "Pasangkan perangkat" }).click();
+  await v.page.getByLabel("QR content or 6-digit code").fill(input);
+  await v.page.getByLabel("Viewer device name").fill(name);
+  await v.page.getByRole("button", { name: "Pair device" }).click();
   await expect(v.page.getByRole("heading", { level: 2, name: "Kamar bayi" })).toBeVisible();
-  await expect(v.page.getByTestId("link-status")).toHaveText("WSS tersambung");
+  await expect(v.page.getByTestId("link-status")).toHaveText("WSS connected");
 }
 
 async function videoPlaying(page: Page) {
@@ -119,12 +119,12 @@ test("one camera, two viewers, third refused, revoke, camera stops when the last
   });
 
   await test.step("viewer 1 starts watching: real WebRTC, local P2P path from stats", async () => {
-    await v1.page.getByRole("button", { name: "Mulai Pantau" }).click();
+    await v1.page.getByRole("button", { name: "Start Watching" }).click();
     await videoPlaying(v1.page);
-    await expect(v1.page.getByTestId("path-badge")).toHaveText("P2P lokal");
+    await expect(v1.page.getByTestId("path-badge")).toHaveText("Local P2P");
     await expect(v1.page.getByText("LIVE", { exact: true })).toBeVisible();
-    await expect(v1.page.getByTestId("connection-line")).toContainText("DTLS-SRTP · P2P lokal");
-    await expect(v1.page.getByTestId("wake-status")).toHaveText(/Layar tetap menyala|Browser menolak Wake Lock|Layar bisa tidur sendiri/);
+    await expect(v1.page.getByTestId("connection-line")).toContainText("DTLS-SRTP · Local P2P");
+    await expect(v1.page.getByTestId("wake-status")).toHaveText(/Screen stays awake|Browser denied Wake Lock|Screen may sleep on its own/);
     const s = await cam.state();
     expect(s.cameraOn).toBe(true);
     expect(s.tracksLive).toBe(2);
@@ -132,16 +132,16 @@ test("one camera, two viewers, third refused, revoke, camera stops when the last
   });
 
   await test.step("viewer 2 watches too; the third viewer is refused", async () => {
-    await v2.page.getByRole("button", { name: "Mulai Pantau" }).click();
+    await v2.page.getByRole("button", { name: "Start Watching" }).click();
     await videoPlaying(v2.page);
-    await expect(v1.page.getByTestId("watch-count")).toHaveText("2/2 memantau");
-    await expect(v1.page.locator("[data-device='HP kamera (simulator)']")).toContainText("kamera menyala");
+    await expect(v1.page.getByTestId("watch-count")).toHaveText("2/2 watching");
+    await expect(v1.page.locator("[data-device='HP kamera (simulator)']")).toContainText("camera on");
     expect(await hasNoHorizontalOverflow(v2.page)).toBe(true);
     await shot(v2.page, "02-viewer2-live-390.png");
 
-    await v3.page.getByRole("button", { name: "Mulai Pantau" }).click();
-    await expect(v3.page.getByTestId("screen-message")).toContainText("Kamera sedang penuh");
-    await expect(v3.page.getByTestId("path-badge")).toHaveText("Batas viewer");
+    await v3.page.getByRole("button", { name: "Start Watching" }).click();
+    await expect(v3.page.getByTestId("screen-message")).toContainText("Camera is full");
+    await expect(v3.page.getByTestId("path-badge")).toHaveText("Viewer limit");
     await shot(v3.page, "03-viewer3-limit.png");
     expect((await cam.state()).viewers).toHaveLength(2);
   });
@@ -150,13 +150,13 @@ test("one camera, two viewers, third refused, revoke, camera stops when the last
 
   await test.step("viewer 1 revokes viewer 2: socket cut, message held, token dead", async () => {
     const row = v1.page.locator("[data-device='Viewer Dua']");
-    await row.getByRole("button", { name: "Cabut akses" }).click();
-    await v1.page.getByRole("button", { name: "Ya, cabut akses" }).click();
-    await expect(v2.page.getByTestId("screen-message")).toContainText("Sesi perangkat ini dicabut");
-    await expect(v2.page.getByTestId("screen-message")).toContainText("oleh Viewer Satu");
-    await expect(v2.page.getByTestId("link-status")).toHaveText("Sesi dicabut");
+    await row.getByRole("button", { name: "Revoke access" }).click();
+    await v1.page.getByRole("button", { name: "Yes, revoke access" }).click();
+    await expect(v2.page.getByTestId("screen-message")).toContainText("This device session was revoked");
+    await expect(v2.page.getByTestId("screen-message")).toContainText("by Viewer Satu");
+    await expect(v2.page.getByTestId("link-status")).toHaveText("Session revoked");
     await v2.page.waitForTimeout(3000);
-    await expect(v2.page.getByTestId("screen-message")).toContainText("Sesi perangkat ini dicabut");
+    await expect(v2.page.getByTestId("screen-message")).toContainText("This device session was revoked");
     expect(await v2.page.evaluate(() => (document.querySelector("[data-testid=live-video]") as HTMLVideoElement).srcObject)).toBeNull();
     await shot(v2.page, "04-viewer2-revoked.png");
 
@@ -168,27 +168,27 @@ test("one camera, two viewers, third refused, revoke, camera stops when the last
     expect(me.status()).toBe(401);
     expect((await me.json()).error.code).toBe("session_revoked");
 
-    await v2.page.getByRole("button", { name: "Kembali ke siaga" }).click();
-    await expect(v2.page.getByRole("heading", { name: "Pasangkan viewer ini" })).toBeVisible();
+    await v2.page.getByRole("button", { name: "Back to standby" }).click();
+    await expect(v2.page.getByRole("heading", { name: "Pair this viewer" })).toBeVisible();
   });
 
   await test.step("the freed slot lets viewer 3 in", async () => {
-    await v3.page.getByRole("button", { name: "Coba lagi" }).click();
+    await v3.page.getByRole("button", { name: "Try again" }).click();
     await videoPlaying(v3.page);
   });
 
   await test.step("mute toggles audio on the element", async () => {
-    await v1.page.getByRole("button", { name: "Bisukan audio" }).click();
+    await v1.page.getByRole("button", { name: "Mute audio" }).click();
     expect(await v1.page.evaluate(() => (document.querySelector("[data-testid=live-video]") as HTMLVideoElement).muted)).toBe(true);
-    await v1.page.getByRole("button", { name: "Nyalakan audio" }).click();
+    await v1.page.getByRole("button", { name: "Unmute audio" }).click();
     expect(await v1.page.evaluate(() => (document.querySelector("[data-testid=live-video]") as HTMLVideoElement).muted)).toBe(false);
   });
 
   await test.step("when the last viewer stops, the camera releases camera and microphone", async () => {
-    await v1.page.getByRole("button", { name: "Berhenti Pantau" }).click();
-    await expect(v1.page.getByRole("button", { name: "Mulai Pantau" })).toBeVisible();
+    await v1.page.getByRole("button", { name: "Stop Watching" }).click();
+    await expect(v1.page.getByRole("button", { name: "Start Watching" })).toBeVisible();
     expect((await cam.state()).cameraOn).toBe(true);
-    await v3.page.getByRole("button", { name: "Berhenti Pantau" }).click();
+    await v3.page.getByRole("button", { name: "Stop Watching" }).click();
     await expect.poll(async () => (await cam.state()).cameraOn).toBe(false);
     const s = await cam.state();
     expect(s.tracksLive).toBe(0);
@@ -223,46 +223,46 @@ test("BYO-TURN stays on the device: never in requests, frames, server DB or log"
   const host = "turn.byo-canary.invalid";
 
   await test.step("form validation follows the spec", async () => {
-    await v.page.getByRole("tab", { name: "Jaringan" }).click();
-    await v.page.getByLabel("Gunakan Custom TURN sendiri").check();
-    await v.page.getByRole("button", { name: "Simpan pengaturan" }).click();
-    await expect(v.page.getByText("URL TURN wajib diisi saat Custom TURN aktif.")).toBeVisible();
-    const url = v.page.getByLabel("URL server TURN/STUN");
+    await v.page.getByRole("tab", { name: "Network" }).click();
+    await v.page.getByLabel("Use your own Custom TURN").check();
+    await v.page.getByRole("button", { name: "Save settings" }).click();
+    await expect(v.page.getByText("TURN URL is required when Custom TURN is enabled.")).toBeVisible();
+    const url = v.page.getByLabel("TURN/STUN server URLs");
     await url.fill("http://turn.example.com");
     await url.blur();
-    await expect(v.page.getByText(/Skema "http:" tidak diterima/)).toBeVisible();
+    await expect(v.page.getByText(/Scheme "http:" is not accepted/)).toBeVisible();
     await url.fill("turn: host");
     await url.blur();
-    await expect(v.page.getByText(/tidak boleh memuat spasi/)).toBeVisible();
-    const sig = v.page.getByLabel("URL server signaling (opsional)");
+    await expect(v.page.getByText(/cannot contain spaces/)).toBeVisible();
+    const sig = v.page.getByLabel("Signaling server URL (optional)");
     await sig.fill("ws://signal.example.com");
     await sig.blur();
-    await expect(v.page.getByText(/Pakai wss:\/\/ atau https:\/\//)).toBeVisible();
+    await expect(v.page.getByText(/Use wss:\/\/ or https:\/\//)).toBeVisible();
     await sig.fill("");
-    await v.page.getByRole("button", { name: "Uji koneksi" }).click();
-    await expect(v.page.getByTestId("probe-status")).toContainText("Server menjawab");
+    await v.page.getByRole("button", { name: "Test connection" }).click();
+    await expect(v.page.getByTestId("probe-status")).toContainText("Server responded");
     await shot(v.page, "06-network-errors.png");
   });
 
   await test.step("save BYO-TURN locally and watch with it", async () => {
-    await v.page.getByLabel("URL server TURN/STUN").fill(`turn:${host}:3478?transport=udp`);
+    await v.page.getByLabel("TURN/STUN server URLs").fill(`turn:${host}:3478?transport=udp`);
     await v.page.getByLabel("Username").fill(user);
     await v.page.getByLabel("Credential", { exact: true }).fill(cred);
-    await v.page.getByRole("button", { name: "Lihat" }).click();
+    await v.page.getByRole("button", { name: "Show" }).click();
     await expect(v.page.getByLabel("Credential", { exact: true })).toHaveAttribute("type", "text");
-    await v.page.getByRole("button", { name: "Sembunyikan" }).click();
-    await v.page.getByRole("button", { name: "Simpan pengaturan" }).click();
-    await expect(v.page.getByTestId("form-status")).toHaveText("Tersimpan di perangkat ini.");
-    await expect(v.page.getByTestId("saved-tag")).toHaveText("Kustom");
+    await v.page.getByRole("button", { name: "Hide" }).click();
+    await v.page.getByRole("button", { name: "Save settings" }).click();
+    await expect(v.page.getByTestId("form-status")).toHaveText("Saved on this device.");
+    await expect(v.page.getByTestId("saved-tag")).toHaveText("Custom");
     await v.page.reload();
-    await v.page.getByRole("tab", { name: "Jaringan" }).click();
+    await v.page.getByRole("tab", { name: "Network" }).click();
     await expect(v.page.getByLabel("Username")).toHaveValue(user);
 
     await v.page.getByRole("tab", { name: "Viewer" }).click();
-    await v.page.getByRole("button", { name: "Mulai Pantau" }).click();
+    await v.page.getByRole("button", { name: "Start Watching" }).click();
     await videoPlaying(v.page);
-    await expect(v.page.getByTestId("path-badge")).toHaveText("P2P lokal");
-    await v.page.getByRole("button", { name: "Berhenti Pantau" }).click();
+    await expect(v.page.getByTestId("path-badge")).toHaveText("Local P2P");
+    await v.page.getByRole("button", { name: "Stop Watching" }).click();
   });
 
   await test.step("nothing the PWA sent contains the BYO values", async () => {
@@ -280,8 +280,8 @@ test("BYO-TURN stays on the device: never in requests, frames, server DB or log"
   });
 
   await test.step("reset wipes the local copy", async () => {
-    await v.page.getByRole("tab", { name: "Jaringan" }).click();
-    await v.page.getByRole("button", { name: "Reset ke default" }).click();
+    await v.page.getByRole("tab", { name: "Network" }).click();
+    await v.page.getByRole("button", { name: "Reset to defaults" }).click();
     await expect(v.page.getByTestId("saved-tag")).toHaveText("Default");
     const stored = await v.page.evaluate(() => JSON.stringify({ ...localStorage }));
     for (const canary of [user, cred, host]) expect(stored).not.toContain(canary);
@@ -316,19 +316,19 @@ test("PWA shell: manifest, service worker, fonts, keyboard, small screens", asyn
 
   // Keyboard: skip link first, visible 3 px focus ring, arrow keys move tabs.
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("link", { name: "Lewati ke konten" })).toBeFocused();
+  await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
   const outline = await page.evaluate(() => getComputedStyle(document.activeElement!).outlineWidth);
   expect(outline).toBe("3px");
   await page.getByRole("tab", { name: "Viewer" }).focus();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("tab", { name: "Jaringan" })).toBeFocused();
-  await expect(page.getByRole("tab", { name: "Jaringan" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Network" })).toBeFocused();
+  await expect(page.getByRole("tab", { name: "Network" })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Home");
   await expect(page.getByRole("tab", { name: "Viewer" })).toHaveAttribute("aria-selected", "true");
 
   for (const width of [390, 360]) {
     await page.setViewportSize({ width, height: 800 });
-    for (const tab of ["Viewer", "Jaringan"]) {
+    for (const tab of ["Viewer", "Network"]) {
       await page.getByRole("tab", { name: tab }).click();
       expect(await hasNoHorizontalOverflow(page), `${tab} at ${width}px`).toBe(true);
     }
@@ -355,20 +355,20 @@ test("pairing negatives: replay, expiry, brute force", async ({ browser }) => {
 
   const other = await openViewer(browser);
   const form = (input: string) => ({
-    input: () => other.page.getByLabel("Isi QR atau kode 6 digit").fill(input),
-    submit: () => other.page.getByRole("button", { name: "Pasangkan perangkat" }).click(),
+    input: () => other.page.getByLabel("QR content or 6-digit code").fill(input),
+    submit: () => other.page.getByRole("button", { name: "Pair device" }).click(),
   });
-  await other.page.getByLabel("Nama perangkat viewer").fill("Kedua");
+  await other.page.getByLabel("Viewer device name").fill("Kedua");
 
   await test.step("a used QR and a used code are refused", async () => {
     const qr = form(p.qr_uri);
     await qr.input();
     await qr.submit();
-    await expect(other.page.getByRole("status").filter({ hasText: "sudah dipakai" })).toBeVisible();
+    await expect(other.page.getByRole("status").filter({ hasText: "already been used" })).toBeVisible();
     const code = form(p.code);
     await code.input();
     await code.submit();
-    await expect(other.page.getByRole("status").filter({ hasText: "sudah dipakai" })).toBeVisible();
+    await expect(other.page.getByRole("status").filter({ hasText: "already been used" })).toBeVisible();
   });
 
   await test.step("a code past its 30 s TTL is refused", async () => {
@@ -377,7 +377,7 @@ test("pairing negatives: replay, expiry, brute force", async ({ browser }) => {
     const f = form(late.code);
     await f.input();
     await f.submit();
-    await expect(other.page.getByRole("status").filter({ hasText: "kedaluwarsa" })).toBeVisible();
+    await expect(other.page.getByRole("status").filter({ hasText: "expired" })).toBeVisible();
     await shot(other.page, "09-pairing-expired.png");
   });
 
@@ -389,12 +389,12 @@ test("pairing negatives: replay, expiry, brute force", async ({ browser }) => {
       const f = form(wrong);
       await f.input();
       await f.submit();
-      await expect(other.page.getByRole("status").filter({ hasText: /Kode tidak cocok|Terlalu banyak/ })).toBeVisible();
+      await expect(other.page.getByRole("status").filter({ hasText: /does not match|Too many attempts/ })).toBeVisible();
     }
     const right = form(live.code);
     await right.input();
     await right.submit();
-    await expect(other.page.getByRole("status").filter({ hasText: "Terlalu banyak percobaan" })).toBeVisible();
+    await expect(other.page.getByRole("status").filter({ hasText: "Too many attempts" })).toBeVisible();
     await shot(other.page, "10-pairing-rate-limited.png");
   });
 

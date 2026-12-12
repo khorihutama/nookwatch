@@ -80,17 +80,17 @@ class ApiClient(
     }
 }
 
-/** Plain-language message for an API failure. */
+/** English diagnostic message for an API failure (used for logs and JVM tests). */
 fun describe(e: Throwable): String = when {
-    e !is ApiException -> "Terjadi kesalahan. Coba lagi."
-    e.status == 0 -> "Server tidak terjangkau. Periksa jaringan dan URL server."
-    e.code == "enroll_token_required" -> "Server meminta token pendaftaran yang benar."
-    e.code == "session_revoked" -> "Token kamera ini sudah dicabut. Daftarkan ulang kamera."
-    e.code == "unauthorized" -> "Token kamera tidak berlaku. Daftarkan ulang kamera."
-    e.code == "rate_limited" -> "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi."
-    e.code == "bad_name" -> "Nama ruang atau perangkat tidak diterima server."
-    e.code == "origin_not_allowed" -> "Server menolak asal permintaan ini."
-    e.code == "ice_unavailable" -> "Penyedia TURN server tidak menjawab."
-    e.status >= 500 -> "Server sedang bermasalah (${e.status})."
-    else -> "Permintaan ditolak (${e.status}${e.code?.let { " $it" } ?: ""})."
+    e !is ApiException -> "Something went wrong. Please try again."
+    e.status == 0 -> "Unable to reach server. Check your network and server URL."
+    e.code == "enroll_token_required" -> "Server requires a valid enrollment token."
+    e.code == "session_revoked" -> "This camera token has been revoked. Register the camera again."
+    e.code == "unauthorized" -> "Camera token is invalid. Register the camera again."
+    e.code == "rate_limited" -> "Too many requests. Wait a moment and try again."
+    e.code == "bad_name" -> "Room or device name was rejected by the server."
+    e.code == "origin_not_allowed" -> "Server rejected this request origin."
+    e.code == "ice_unavailable" -> "Server TURN provider did not respond."
+    e.status >= 500 -> "Server error (${e.status})."
+    else -> "Request rejected (${e.status}${e.code?.let { " $it" } ?: ""})."
 }

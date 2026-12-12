@@ -30,6 +30,13 @@ data class NetworkSettings(
         "NetworkSettings(customTurn=$customTurn, turnUrls=$turnUrls, turnUsername=${if (turnUsername.isEmpty()) "" else "<set>"}, turnCredential=${if (turnCredential.isEmpty()) "" else "<redacted>"})"
 }
 
+enum class ThermalError {
+    NOT_A_NUMBER,
+    OUT_OF_RANGE,
+    CUTOFF_TOO_CLOSE,
+    BAD_HYSTERESIS,
+}
+
 /** Thermal thresholds in °C. Defaults are conservative until the D7 phone tests. */
 data class ThermalConfig(
     val throttleAtC: Double = 43.0,
@@ -37,11 +44,11 @@ data class ThermalConfig(
     /** A throttled camera returns to normal only below throttleAt - hysteresis. */
     val hysteresisC: Double = 2.0,
 ) {
-    fun validate(): String? = when {
-        throttleAtC.isNaN() || cutoffAtC.isNaN() -> "Ambang suhu harus berupa angka."
-        throttleAtC < 30.0 || cutoffAtC > 60.0 -> "Ambang suhu harus di antara 30 dan 60 °C."
-        cutoffAtC - throttleAtC < 1.0 -> "Batas henti minimal 1 °C di atas batas turun kualitas."
-        hysteresisC <= 0.0 || hysteresisC > 10.0 -> "Histeresis harus di antara 0 dan 10 °C."
+    fun validate(): ThermalError? = when {
+        throttleAtC.isNaN() || cutoffAtC.isNaN() -> ThermalError.NOT_A_NUMBER
+        throttleAtC < 30.0 || cutoffAtC > 60.0 -> ThermalError.OUT_OF_RANGE
+        cutoffAtC - throttleAtC < 1.0 -> ThermalError.CUTOFF_TOO_CLOSE
+        hysteresisC <= 0.0 || hysteresisC > 10.0 -> ThermalError.BAD_HYSTERESIS
         else -> null
     }
 }

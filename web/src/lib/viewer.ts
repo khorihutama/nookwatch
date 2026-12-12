@@ -4,12 +4,25 @@
 
 import type { Api } from "./api";
 import { describeError } from "./api";
+import { DEFAULT_LANG, translate, type Lang, type MessageKey } from "./i18n";
 import { buildIce } from "./ice";
 import { pathFromStats, type PathKind } from "./icePath";
 import type { ServerMessage, SignalingClient } from "./signaling";
 import type { NetworkSettings } from "./storage";
 
 export type ViewerPhase = "standby" | "connecting" | "live" | "disconnected" | "revoked" | "busy" | "offline";
+
+export type ViewerNotice =
+  | { kind: "key"; key: MessageKey }
+  | { kind: "api"; error: unknown }
+  | { kind: "text"; text: string };
+
+export function describeNotice(notice: ViewerNotice | null, lang: Lang = DEFAULT_LANG): string | null {
+  if (!notice) return null;
+  if (notice.kind === "key") return translate(lang, notice.key);
+  if (notice.kind === "api") return describeError(notice.error, lang);
+  return notice.text;
+}
 
 export interface ViewerSnapshot {
   phase: ViewerPhase;
@@ -19,6 +32,7 @@ export interface ViewerSnapshot {
   spec: string | null;
   muted: boolean;
   audioBlocked: boolean;
+  notice: ViewerNotice | null;
   message: string | null;
   revokedBy: string | null;
 }
@@ -30,6 +44,7 @@ export const INITIAL: ViewerSnapshot = {
   spec: null,
   muted: false,
   audioBlocked: false,
+  notice: null,
   message: null,
   revokedBy: null,
 };
@@ -58,7 +73,7 @@ export class ViewerSession {
       sig.onStatus((s) => {
         if (s === "revoked") this.toRevoked(this.snap.revokedBy);
         else if (s === "offline" && (this.snap.phase === "live" || this.snap.phase === "connecting")) {
-          this.fail("disconnected", "Koneksi signaling terputus. Kamera berhenti mengirim untuk sesi ini.");
+          this.fail("disconnected", { kind: "key", key: "viewerErrSigLost" });
         }
       }),
     );
@@ -73,7 +88,7 @@ export class ViewerSession {
     return this.snap;
   }
 
-  /** Must run inside the click handler of "Mulai Pantau" (user gesture). */
+  /** Must run inside the click handler of "Start Watching" (user gesture). */
   async start(): Promise<void> {
     if (this.snap.phase === "connecting" || this.snap.phase === "live" || this.snap.phase === "revoked") return;
     const run = ++this.run;
@@ -81,16 +96,16 @@ export class ViewerSession {
     this.video.muted = this.snap.muted;
     this.video.play().catch(() => undefined);
 
-    this.set({ phase: "connecting", step: 0, path: null, spec: null, message: null, audioBlocked: false });
+    this.set({ phase: "connecting", step: 0, path: null, spec: null, notice: null, message: null, audioBlocked: false });
     if (this.sig.status !== "online") {
-      this.fail("disconnected", "Signaling belum tersambung. Periksa koneksi lalu coba lagi.");
+      this.fail("disconnected", { kind: "key", key: "viewerErrSigOffline" });
       return;
     }
     let ice;
     try {
       ice = await this.api.iceConfig();
     } catch (e) {
-      if (run === this.run) this.fail("disconnected", describeError(e));
+      if (run === this.run) this.fail("disconnected", { kind: "api", error: e });
       return;
     }
     if (run !== this.run) return;
@@ -116,14 +131,14 @@ export class ViewerSession {
         clearInterval(this.statsTimer);
         this.statsTimer = setInterval(() => void this.sample(), 2000);
       } else if (pc.connectionState === "failed") {
-        this.fail("disconnected", "Jalur media gagal. Jaringan mungkin memblokir koneksi langsung; coba aktifkan TURN.");
+        this.fail("disconnected", { kind: "key", key: "viewerErrMediaFailed" });
       }
     };
     this.set({ step: 1 });
     this.offerTimer = setTimeout(() => {
-      if (this.snap.phase === "connecting") this.fail("disconnected", "Kamera tidak merespons. Pastikan aplikasi kamera terbuka.");
+      if (this.snap.phase === "connecting") this.fail("disconnected", { kind: "key", key: "viewerErrCamTimeout" });
     }, OFFER_TIMEOUT_MS);
-    if (!this.sig.send({ type: "watch_start" })) this.fail("disconnected", "Signaling terputus saat memulai.");
+    if (!this.sig.send({ type: "watch_start" })) this.fail("disconnected", { kind: "key", key: "viewerErrSigDroppedStart" });
   }
 
   /** Ends the session and tells the server so the camera can stop. */
@@ -175,9 +190,9 @@ export class ViewerSession {
     this.video.srcObject = null;
   }
 
-  private fail(phase: ViewerPhase, message: string) {
+  private fail(phase: ViewerPhase, notice: ViewerNotice) {
     this.teardown();
-    this.set({ phase, message, path: null, spec: null });
+    this.set({ phase, notice, message: describeNotice(notice, DEFAULT_LANG), path: null, spec: null });
   }
 
   private toRevoked(by: string | null) {
@@ -193,15 +208,15 @@ export class ViewerSession {
         return;
       case "camera_offline":
         if (this.snap.phase === "live" || this.snap.phase === "connecting") {
-          this.fail("offline", "Kamera terputus dari server. Sesi berakhir.");
+          this.fail("offline", { kind: "key", key: "viewerErrCamDisconnected" });
         }
         return;
       case "error":
         if (m.request_type !== "watch_start" && m.code !== "session_revoked") return;
-        if (m.code === "viewer_limit_reached") this.fail("busy", "Dua viewer sedang memantau. Coba lagi setelah salah satu berhenti.");
-        else if (m.code === "camera_offline") this.fail("offline", "HP kamera sedang tidak tersambung ke server.");
+        if (m.code === "viewer_limit_reached") this.fail("busy", { kind: "key", key: "viewerErrLimitReached" });
+        else if (m.code === "camera_offline") this.fail("offline", { kind: "key", key: "viewerErrCamOffline" });
         else if (m.code === "session_revoked") this.toRevoked(null);
-        else this.fail("disconnected", m.message ?? "Permintaan ditolak server.");
+        else this.fail("disconnected", m.message ? { kind: "text", text: m.message } : { kind: "key", key: "viewerErrServerRejected" });
         return;
       case "offer":
         if (!pc || !m.sdp) return;
@@ -213,7 +228,7 @@ export class ViewerSession {
           this.sig.send({ type: "answer", sdp: answer.sdp ?? "" });
           if (this.pc === pc) this.set({ step: 2 });
         } catch {
-          if (this.pc === pc) this.fail("disconnected", "Negosiasi WebRTC gagal.");
+          if (this.pc === pc) this.fail("disconnected", { kind: "key", key: "viewerErrWebRtcFailed" });
         }
         return;
       case "ice_candidate":

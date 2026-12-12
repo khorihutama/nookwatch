@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useI18n } from "../lib/i18nContext";
 import { Icon } from "./Icons";
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
 
 /** Native <dialog>: the browser traps focus and Escape closes it. */
 export function ConfirmDialog({ kicker, title, body, action, onConfirm, onClose }: Props) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (ref.current && !ref.current.open) ref.current.showModal();
@@ -23,7 +25,7 @@ export function ConfirmDialog({ kicker, title, body, action, onConfirm, onClose 
           <p className="kicker">{kicker}</p>
           <h2 id="confirm-title">{title}</h2>
         </div>
-        <button type="button" className="icon-btn" aria-label="Tutup konfirmasi" onClick={() => ref.current?.close()}>
+        <button type="button" className="icon-btn" aria-label={t("confirmCloseAria")} onClick={() => ref.current?.close()}>
           <Icon name="close" />
         </button>
       </div>
@@ -40,10 +42,10 @@ export function ConfirmDialog({ kicker, title, body, action, onConfirm, onClose 
           {action}
         </button>
         <button type="button" className="btn btn--ghost" onClick={() => ref.current?.close()}>
-          Batal
+          {t("confirmCancel")}
         </button>
       </div>
-      <p className="dialog__note">Tindakan ini tercatat di audit. Perangkat yang dicabut harus dipasangkan ulang dengan kode baru.</p>
+      <p className="dialog__note">{t("confirmAuditNote")}</p>
     </dialog>
   );
 }

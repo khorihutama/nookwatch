@@ -1,8 +1,8 @@
 {
   "name": "Nookwatch",
   "short_name": "Nookwatch",
-  "description": "Viewer untuk kamera bayi Nookwatch. Video dan audio langsung lewat WebRTC terenkripsi.",
-  "lang": "id",
+  "description": "Viewer for the Nookwatch baby camera. Live video and audio over encrypted WebRTC.",
+  "lang": "en",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

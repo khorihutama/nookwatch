@@ -219,7 +219,7 @@ class RtcEngine(
                 } ?: return@getStats
                 val local = stats[pair.members["localCandidateId"] as? String] ?: return@getStats
                 val path = when (local.members["candidateType"]) {
-                    "host" -> "P2P lokal"
+                    "host" -> "P2P"
                     "srflx", "prflx" -> "STUN"
                     "relay" -> "TURN"
                     else -> return@getStats

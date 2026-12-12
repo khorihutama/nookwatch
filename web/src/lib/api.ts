@@ -2,6 +2,8 @@
 // endpoint needs: the device token in the Authorization header and the JSON
 // body of the call. Network settings (BYO-TURN) are not an input here.
 
+import { DEFAULT_LANG, translate, type Lang } from "./i18n";
+
 export interface ApiErrorBody {
   code: string;
   message: string;
@@ -85,7 +87,7 @@ export class Api {
         referrerPolicy: "no-referrer",
       });
     } catch {
-      throw new ApiError(0, "network", "Server tidak bisa dihubungi.");
+      throw new ApiError(0, "network", "Unable to reach server.");
     }
     const data = (await res.json().catch(() => null)) as { error?: ApiErrorBody } | null;
     if (!res.ok) {
@@ -105,35 +107,38 @@ export class Api {
   iceConfig = () => this.call<IceConfig>("GET", "/api/v1/ice-config");
 }
 
-/** Indonesian text for API error codes shown to the user. */
-export function describeError(e: unknown): string {
-  if (!(e instanceof ApiError)) return "Terjadi kesalahan. Coba lagi.";
+/** Localised text for API error codes shown to the user. */
+export function describeError(e: unknown, lang: Lang = DEFAULT_LANG): string {
+  if (!(e instanceof ApiError)) return translate(lang, "apiErrGeneric");
   switch (e.code) {
     case "network":
-      return "Server tidak bisa dihubungi. Periksa koneksi atau URL server.";
+      return translate(lang, "apiErrNetwork");
     case "pairing_invalid":
-      return "Kode tidak cocok. Periksa lagi kode di HP kamera.";
+      return translate(lang, "apiErrPairingInvalid");
     case "pairing_expired":
-      return "Kode ini sudah kedaluwarsa. Minta HP kamera membuat kode baru.";
+      return translate(lang, "apiErrPairingExpired");
     case "pairing_used":
-      return "Kode ini sudah dipakai. Setiap kode hanya berlaku sekali.";
+      return translate(lang, "apiErrPairingUsed");
     case "rate_limited":
-      return "Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.";
+      return translate(lang, "apiErrRateLimited");
     case "bad_name":
-      return "Nama perangkat harus 1 sampai 40 karakter.";
+      return translate(lang, "apiErrBadName");
     case "session_revoked":
-      return "Sesi perangkat ini sudah dicabut.";
+      return translate(lang, "apiErrSessionRevoked");
     case "unauthorized":
-      return "Perangkat ini belum terpasang atau tokennya tidak berlaku.";
+      return translate(lang, "apiErrUnauthorized");
     case "origin_not_allowed":
-      return "Server menolak alamat PWA ini (CORS). Tambahkan origin ini di NW_ALLOWED_ORIGINS.";
+      return translate(lang, "apiErrOriginNotAllowed");
     case "ice_unavailable":
-      return "Server TURN tidak menjawab. Coba lagi sebentar.";
+      return translate(lang, "apiErrIceUnavailable");
     case "forbidden":
-      return "Tindakan ini tidak diizinkan untuk perangkat ini.";
+      return translate(lang, "apiErrForbidden");
     case "not_found":
-      return "Perangkat tidak ditemukan di ruang ini.";
+      return translate(lang, "apiErrNotFound");
     default:
-      return `Server menjawab ${e.status || "galat"}: ${e.message}`;
+      return translate(lang, "apiErrUnknown", {
+        status: e.status || translate(lang, "apiErrFallbackStatus"),
+        message: e.message,
+      });
   }
 }

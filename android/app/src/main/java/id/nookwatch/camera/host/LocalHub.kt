@@ -369,7 +369,7 @@ class LocalHub(
         val caller = when (val auth = authenticateHeader(authHeader, remoteIp, userAgent)) {
             is AuthResult.RateLimited -> return HttpReply(
                 429,
-                errorJson("rate_limited", "Terlalu banyak percobaan."),
+                errorJson("rate_limited", "Too many attempts."),
                 mapOf("Retry-After" to auth.retryAfterSeconds.toString()),
             )
             is AuthResult.Fail -> return errorReply(401, auth.code, auth.message)
@@ -427,7 +427,7 @@ class LocalHub(
                         .toString(),
                 )
             }
-            else -> errorReply(404, "not_found", "Endpoint tidak ditemukan.")
+            else -> errorReply(404, "not_found", "Endpoint not found.")
         }
     }
 
@@ -441,23 +441,23 @@ class LocalHub(
                 auditThrottledLocked(now, "", "rate_limited", "redeem", remoteIp, userAgent, nowMs)
                 return HttpReply(
                     429,
-                    errorJson("rate_limited", "Terlalu banyak percobaan."),
+                    errorJson("rate_limited", "Too many attempts."),
                     mapOf("Retry-After" to blocked.toString()),
                 )
             }
         }
 
-        val o = parseJsonObject(body) ?: return errorReply(400, "bad_request", "Body JSON tidak valid.")
+        val o = parseJsonObject(body) ?: return errorReply(400, "bad_request", "Invalid JSON body.")
         val keys = o.keys().asSequence().toSet()
         val hasCode = "code" in keys
         val hasQr = "pairing_id" in keys || "secret" in keys
         val allowed = if (hasCode) setOf("code", "device_name") else setOf("pairing_id", "secret", "device_name")
         if ((hasCode && hasQr) || (!hasCode && !hasQr) || !allowed.containsAll(keys)) {
-            return errorReply(400, "bad_request", "Kirim kode 6 digit atau pairing_id + secret, tidak keduanya.")
+            return errorReply(400, "bad_request", "Send a 6-digit code or pairing_id + secret, not both.")
         }
 
-        val nameCheck = checkName(o.optString("device_name"), "Nama perangkat")
-        if (nameCheck is NameCheck.Fail) return errorReply(400, "bad_name", nameCheck.message)
+        val nameCheck = checkName(o.optString("device_name"), "Device name")
+        if (nameCheck is NameCheck.Fail) return errorReply(400, "bad_name", "Invalid device name.")
         val deviceName = (nameCheck as NameCheck.Ok).name
 
         var devicesChanged = false
@@ -468,7 +468,7 @@ class LocalHub(
                 auditThrottledLocked(now, "", "rate_limited", "redeem", remoteIp, userAgent, nowMs)
                 return@synchronized HttpReply(
                     429,
-                    errorJson("rate_limited", "Terlalu banyak percobaan."),
+                    errorJson("rate_limited", "Too many attempts."),
                     mapOf("Retry-After" to blocked.toString()),
                 )
             }
@@ -484,17 +484,17 @@ class LocalHub(
             if (found == null) {
                 recordRedeemFailureLocked(remoteIp, nowMs)
                 auditLocked(now, "", "pair_failed", "unknown", remoteIp, userAgent)
-                return@synchronized errorReply(400, "pairing_invalid", "Kode pairing tidak cocok.")
+                return@synchronized errorReply(400, "pairing_invalid", "Pairing code does not match.")
             }
             if (found.used) {
                 recordRedeemFailureLocked(remoteIp, nowMs)
                 auditLocked(now, "", "pair_failed", "used", remoteIp, userAgent)
-                return@synchronized errorReply(410, "pairing_used", "Kode pairing sudah dipakai.")
+                return@synchronized errorReply(410, "pairing_used", "Pairing code already used.")
             }
             if (nowMs >= found.expiresAtMs) {
                 recordRedeemFailureLocked(remoteIp, nowMs)
                 auditLocked(now, "", "pair_failed", "expired", remoteIp, userAgent)
-                return@synchronized errorReply(410, "pairing_expired", "Kode pairing sudah kedaluwarsa.")
+                return@synchronized errorReply(410, "pairing_expired", "Pairing code expired.")
             }
             if (!hasCode) {
                 val secret = o.optString("secret")
@@ -503,7 +503,7 @@ class LocalHub(
                     if (found.wrongSecrets >= 5) found.used = true
                     recordRedeemFailureLocked(remoteIp, nowMs)
                     auditLocked(now, "", "pair_failed", "bad_secret", remoteIp, userAgent)
-                    return@synchronized errorReply(400, "pairing_invalid", "Kode pairing tidak cocok.")
+                    return@synchronized errorReply(400, "pairing_invalid", "Pairing code does not match.")
                 }
             }
 
@@ -567,7 +567,7 @@ class LocalHub(
         return if (ok) {
             HttpReply(200, JSONObject().put("revoked", 1).toString())
         } else {
-            errorReply(404, "not_found", "Perangkat tidak ditemukan.")
+            errorReply(404, "not_found", "Device not found.")
         }
     }
 
@@ -720,23 +720,23 @@ class LocalHub(
         when (type) {
             "ping" -> {
                 if (keys != setOf("type")) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "Field tidak dikenal.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Unknown field.", actions)
                 } else {
                     actions += Action.Send(conn.socket, JSONObject().put("type", "pong").toString())
                 }
             }
             "watch_start" -> {
                 if (keys != setOf("type")) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "Field tidak dikenal.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Unknown field.", actions)
                     return
                 }
                 if (!cameraOnline) {
-                    sendWsErrorLocked(conn.socket, "camera_offline", type, "Kamera sedang tidak aktif.", actions)
+                    sendWsErrorLocked(conn.socket, "camera_offline", type, "Camera is offline.", actions)
                     return
                 }
                 if (viewer.id !in watching && watching.size >= Protocol.MAX_VIEWERS) {
                     auditLocked(now, viewer.id, "viewer_limit_reached", "limit=${Protocol.MAX_VIEWERS}", conn.ip, conn.ua)
-                    sendWsErrorLocked(conn.socket, "viewer_limit_reached", type, "Batas 2 viewer serentak tercapai.", actions)
+                    sendWsErrorLocked(conn.socket, "viewer_limit_reached", type, "Limit of 2 simultaneous viewers reached.", actions)
                     return
                 }
                 val first = watching.isEmpty()
@@ -752,7 +752,7 @@ class LocalHub(
             }
             "watch_stop" -> {
                 if (keys != setOf("type")) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "Field tidak dikenal.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Unknown field.", actions)
                     return
                 }
                 if (watching.remove(viewer.id)) {
@@ -769,34 +769,34 @@ class LocalHub(
             }
             "answer" -> {
                 if (keys != setOf("type", "sdp")) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "Format answer tidak valid.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Invalid answer format.", actions)
                     return
                 }
                 if (viewer.id !in watching) {
                     auditLocked(now, viewer.id, "message_rejected", "answer_not_watching", conn.ip, conn.ua)
-                    sendWsErrorLocked(conn.socket, "forbidden", type, "Mulai pantau dulu sebelum mengirim answer.", actions)
+                    sendWsErrorLocked(conn.socket, "forbidden", type, "Start watching before sending an answer.", actions)
                     return
                 }
                 val sdp = o.optString("sdp")
                 if (!sdp.startsWith("v=0") || sdp.length > MAX_SDP_BYTES) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "SDP tidak valid.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Invalid SDP.", actions)
                     return
                 }
                 actions += Action.ToCamera(ServerMessage.Answer(viewer.id, sdp))
             }
             "ice_candidate" -> {
                 if (keys != setOf("type", "candidate")) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "Format kandidat ICE tidak valid.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Invalid ICE candidate format.", actions)
                     return
                 }
                 if (viewer.id !in watching) {
                     auditLocked(now, viewer.id, "message_rejected", "ice_not_watching", conn.ip, conn.ua)
-                    sendWsErrorLocked(conn.socket, "forbidden", type, "Mulai pantau dulu sebelum mengirim kandidat.", actions)
+                    sendWsErrorLocked(conn.socket, "forbidden", type, "Start watching before sending candidates.", actions)
                     return
                 }
                 val c = o.optJSONObject("candidate")
                 if (c == null) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "Kandidat kosong.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Empty candidate.", actions)
                     return
                 }
                 val mid = if (c.has("sdpMid") && !c.isNull("sdpMid")) c.optString("sdpMid") else null
@@ -805,24 +805,24 @@ class LocalHub(
             }
             "revoke" -> {
                 if (keys != setOf("type", "device_id")) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "Field tidak valid.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Invalid field.", actions)
                     return
                 }
                 val targetId = o.optString("device_id")
                 if (!revokeOneLocked(viewer.id, targetId, conn.ip, conn.ua, actions)) {
-                    sendWsErrorLocked(conn.socket, "not_found", type, "Perangkat tidak ditemukan.", actions)
+                    sendWsErrorLocked(conn.socket, "not_found", type, "Device not found.", actions)
                 }
             }
             "revoke_all" -> {
                 if (keys != setOf("type")) {
-                    sendWsErrorLocked(conn.socket, "bad_request", type, "Field tidak valid.", actions)
+                    sendWsErrorLocked(conn.socket, "bad_request", type, "Invalid field.", actions)
                     return
                 }
                 revokeAllLocked(viewer.id, conn.ip, conn.ua, actions)
             }
             else -> {
                 auditLocked(now, viewer.id, "message_rejected", type, conn.ip, conn.ua)
-                sendWsErrorLocked(conn.socket, "forbidden", type, "Pesan tidak diizinkan.", actions)
+                sendWsErrorLocked(conn.socket, "forbidden", type, "Message not allowed.", actions)
             }
         }
     }
@@ -844,7 +844,7 @@ class LocalHub(
         if (authHeader == null || !authHeader.startsWith("Bearer ", ignoreCase = true)) {
             authFailures.fail(ip, nowMs)
             auditThrottledLocked(iso(nowMs), "", "auth_failed", "missing_bearer", ip, ua, nowMs)
-            return@synchronized AuthResult.Fail("unauthorized", "Token diperlukan.")
+            return@synchronized AuthResult.Fail("unauthorized", "Token required.")
         }
         verifyTokenLocked(authHeader.substring(7).trim(), ip, ua, nowMs)
     }
@@ -854,23 +854,23 @@ class LocalHub(
         if (parts.size != 3 || parts[0] != "nw1" || !parts[1].startsWith("dev_") || parts[2].length < 32) {
             authFailures.fail(ip, nowMs)
             auditThrottledLocked(iso(nowMs), "", "auth_failed", "malformed", ip, ua, nowMs)
-            return AuthResult.Fail("unauthorized", "Token tidak valid.")
+            return AuthResult.Fail("unauthorized", "Invalid token.")
         }
         val viewer = viewers[parts[1]]
         if (viewer == null || viewer.roomId != roomId) {
             authFailures.fail(ip, nowMs)
             auditThrottledLocked(iso(nowMs), "", "auth_failed", "unknown", ip, ua, nowMs)
-            return AuthResult.Fail("unauthorized", "Token tidak dikenali.")
+            return AuthResult.Fail("unauthorized", "Unknown token.")
         }
         if (!MessageDigest.isEqual(viewer.tokenHash, sha256(parts[2]))) {
             authFailures.fail(ip, nowMs)
             auditThrottledLocked(iso(nowMs), viewer.id, "auth_failed", "mismatch", ip, ua, nowMs)
-            return AuthResult.Fail("unauthorized", "Token tidak valid.")
+            return AuthResult.Fail("unauthorized", "Invalid token.")
         }
         if (viewer.revokedAt != null) {
             authFailures.fail(ip, nowMs)
             auditThrottledLocked(iso(nowMs), viewer.id, "auth_failed", "revoked", ip, ua, nowMs)
-            return AuthResult.Fail("session_revoked", "Sesi perangkat ini sudah dicabut.")
+            return AuthResult.Fail("session_revoked", "This device session has been revoked.")
         }
         return AuthResult.Ok(viewer)
     }

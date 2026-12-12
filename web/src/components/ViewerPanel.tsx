@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { describeError, type Api, type AuditEvent, type DeviceView } from "../lib/api";
 import { deviceStatus, shortTime } from "../lib/format";
-import { PATH_LABEL, PATH_TONE } from "../lib/icePath";
+import { useI18n } from "../lib/i18nContext";
+import { pathLabel, PATH_TONE } from "../lib/icePath";
 import type { LinkStatus, RoomState, SignalingClient } from "../lib/signaling";
 import type { NetworkSettings, Session } from "../lib/storage";
-import { INITIAL, ViewerSession, type ViewerSnapshot } from "../lib/viewer";
+import { describeNotice, INITIAL, ViewerSession, type ViewerSnapshot } from "../lib/viewer";
 import { useWakeLock } from "../lib/wakeLock";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Icon } from "./Icons";
@@ -23,16 +24,17 @@ interface Props {
 
 type Confirm = { kind: "one"; device: DeviceView } | { kind: "all" } | null;
 
-function useClock(): string {
+function useClock(lang: "en" | "id"): string {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 15000);
     return () => clearInterval(t);
   }, []);
-  return shortTime(now.toISOString(), now);
+  return shortTime(now.toISOString(), now, lang);
 }
 
 export function ViewerPanel({ session, client, api, network, link, room, onLeaveRevoked, onGoSettings, toast }: Props) {
+  const { lang, t } = useI18n();
   const video = useRef<HTMLVideoElement>(null);
   const viewer = useRef<ViewerSession | null>(null);
   const networkRef = useRef(network);
@@ -40,9 +42,9 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
   const [snap, setSnap] = useState<ViewerSnapshot>(INITIAL);
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listErrObj, setListErrObj] = useState<unknown>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
-  const clock = useClock();
+  const clock = useClock(lang);
   const wake = useWakeLock(snap.phase === "live");
 
   useEffect(() => {
@@ -60,9 +62,9 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
       const [d, a] = await Promise.all([api.devices(), api.audit(20)]);
       setDevices(d.devices);
       setEvents(a.events);
-      setListError(null);
+      setListErrObj(null);
     } catch (e) {
-      setListError(describeError(e));
+      setListErrObj(e);
     }
   }, [api]);
 
@@ -70,64 +72,68 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
   useEffect(() => {
     if (snap.phase === "revoked") return;
     void refresh();
-    const t = setInterval(() => void refresh(), 15000);
-    return () => clearInterval(t);
+    const tmr = setInterval(() => void refresh(), 15000);
+    return () => clearInterval(tmr);
   }, [refresh, room?.watching, room?.camera_online, room?.viewers_online, snap.phase]);
 
   const revoked = snap.phase === "revoked" || link === "revoked" || link === "unauthorized";
   const phase = revoked ? "revoked" : snap.phase;
   const live = phase === "live";
+  const listError = listErrObj ? describeError(listErrObj, lang) : null;
+  const noticeText = describeNotice(snap.notice, lang) ?? snap.message;
 
   async function doRevoke(c: NonNullable<Confirm>) {
     try {
       if (c.kind === "all") {
         const r = await api.revokeAll();
-        toast(`${r.revoked} sesi viewer dicabut.`);
+        toast(t("revokedAllToast", { count: r.revoked }));
       } else {
         await api.revoke(c.device.id);
-        toast(`Akses ${c.device.name} dicabut.`);
+        toast(t("revokedOneToast", { name: c.device.name }));
       }
     } catch (e) {
-      toast(describeError(e));
+      toast(describeError(e, lang));
     }
     void refresh();
   }
 
   const badge = (() => {
-    if (live && snap.path) return { label: PATH_LABEL[snap.path], tone: PATH_TONE[snap.path] };
+    if (live && snap.path) return { label: pathLabel(snap.path, lang), tone: PATH_TONE[snap.path] };
     switch (phase) {
       case "live":
-        return { label: "Memeriksa jalur", tone: "" };
+        return { label: t("badgeCheckingPath"), tone: "" };
       case "connecting":
-        return { label: "Menyiapkan jalur", tone: "" };
+        return { label: t("badgePreparingPath"), tone: "" };
       case "disconnected":
-        return { label: "Terputus", tone: "is-warn" };
+        return { label: t("badgeDisconnected"), tone: "is-warn" };
       case "revoked":
-        return { label: "Sesi dicabut", tone: "is-warn" };
+        return { label: t("badgeRevoked"), tone: "is-warn" };
       case "busy":
-        return { label: "Batas viewer", tone: "is-warn" };
+        return { label: t("badgeViewerLimit"), tone: "is-warn" };
       case "offline":
-        return { label: "Kamera offline", tone: "is-warn" };
+        return { label: t("badgeCameraOffline"), tone: "is-warn" };
       default:
-        return { label: "Jalur belum aktif", tone: "" };
+        return { label: t("badgePathInactive"), tone: "" };
     }
   })();
 
   const message = (() => {
     switch (phase) {
       case "disconnected":
-        return { title: "Koneksi terputus", desc: snap.message ?? "Jaringan berpindah atau server signaling tidak merespons." };
+        return { title: t("msgDisconnectedTitle"), desc: noticeText ?? t("msgDisconnectedDefault") };
       case "offline":
-        return { title: "Kamera tidak tersambung", desc: snap.message ?? "HP kamera sedang offline." };
+        return { title: t("msgOfflineTitle"), desc: noticeText ?? t("msgOfflineDefault") };
       case "busy":
-        return { title: "Kamera sedang penuh", desc: snap.message ?? "Dua viewer sedang memantau." };
+        return { title: t("msgBusyTitle"), desc: noticeText ?? t("msgBusyDefault") };
       case "revoked":
         return {
-          title: "Sesi perangkat ini dicabut",
+          title: t("msgRevokedTitle"),
           desc:
             link === "unauthorized"
-              ? "Token perangkat ini tidak berlaku lagi. Pasangkan ulang dengan kode baru dari HP kamera."
-              : `Akses dicabut${snap.revokedBy ? ` oleh ${snap.revokedBy}` : ""}. Video dan audio sudah berhenti. Pasangkan ulang dengan kode baru bila perlu.`,
+              ? t("msgRevokedUnauthorized")
+              : snap.revokedBy
+                ? t("msgRevokedBy", { by: snap.revokedBy })
+                : t("msgRevokedGeneric"),
         };
       default:
         return null;
@@ -136,24 +142,27 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
 
   const wakeLabel = live
     ? wake === "on"
-      ? "Layar tetap menyala"
+      ? t("wakeOn")
       : wake === "denied"
-        ? "Browser menolak Wake Lock"
+        ? t("wakeDenied")
         : wake === "unsupported"
-          ? "Layar bisa tidur sendiri"
-          : "Meminta Wake Lock"
+          ? t("wakeUnsupportedLive")
+          : t("wakeRequesting")
     : wake === "unsupported"
-      ? "Wake Lock tidak didukung di browser ini"
-      : "Wake Lock aktif saat memantau";
+      ? t("wakeUnsupportedIdle")
+      : t("wakeReadyIdle");
 
-  const cameraLine = room ? (room.camera_online ? "HP kamera tersambung ke server." : "HP kamera sedang offline.") : "Menunggu status kamera.";
+  const cameraLine = room ? (room.camera_online ? t("cameraOnlineLine") : t("cameraOfflineLine")) : t("cameraWaitingLine");
+
+  const signalingStateLabel =
+    link === "online" ? t("connSignalingOnline") : link === "connecting" ? t("connSignalingConnecting") : t("connSignalingOffline");
 
   return (
     <section className="panel" aria-labelledby="viewer-title" data-viewer-state={phase === "live" ? "live" : phase}>
       <div className="panel__head">
-        <p className="kicker">Viewer · {session.deviceName}</p>
+        <p className="kicker">{t("viewerKicker", { device: session.deviceName })}</p>
         <h2 id="viewer-title">{session.roomName}</h2>
-        <p className="lede">Pantau hanya saat perlu. Kamera menyala setelah kamu menekan Mulai Pantau, bukan sebelum itu.</p>
+        <p className="lede">{t("viewerLede")}</p>
       </div>
 
       <div className="viewer-layout">
@@ -165,22 +174,22 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
                 <span>{badge.label}</span>
               </span>
               <span className="screen__top-right">
-                {live && <span className="badge badge--live">LIVE</span>}
+                {live && <span className="badge badge--live">{t("viewerBadgeLive")}</span>}
                 <span className="mono screen__time">{clock}</span>
               </span>
             </div>
 
             <div className="screen__body">
-              <video ref={video} className="screen__video" playsInline hidden={!live} data-testid="live-video" aria-label={`Video langsung ${session.roomName}`} />
+              <video ref={video} className="screen__video" playsInline hidden={!live} data-testid="live-video" aria-label={t("viewerVideoAria", { room: session.roomName })} />
 
               {phase === "standby" && (
                 <div className="screen__standby">
-                  <p className="kicker">Kamera siaga</p>
-                  <h3>Kamera dan mikrofon sedang mati.</h3>
-                  <p>Mulai pantau untuk menyalakan kamera. Audio baru aktif setelah kamu menekan tombol ini.</p>
+                  <p className="kicker">{t("standbyKicker")}</p>
+                  <h3>{t("standbyTitle")}</h3>
+                  <p>{t("standbyBody")}</p>
                   <button type="button" className="btn btn--primary btn--lg" onClick={() => void viewer.current?.start()}>
                     <Icon name="play" />
-                    <span>Mulai Pantau</span>
+                    <span>{t("startWatching")}</span>
                   </button>
                   <p className="screen__hint mono">{cameraLine}</p>
                 </div>
@@ -188,12 +197,12 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
 
               {phase === "connecting" && (
                 <div className="screen__connecting" aria-live="polite">
-                  <p className="kicker">Menyambungkan</p>
-                  <h3>Menyiapkan jalur aman.</h3>
-                  <p>Kamera akan menyala setelah jalur media siap.</p>
+                  <p className="kicker">{t("connectingKicker")}</p>
+                  <h3>{t("connectingTitle")}</h3>
+                  <p>{t("connectingBody")}</p>
                   <ol className="connect-steps">
-                    {["Signaling WSS", "Jalur media", "Kamera dan audio"].map((label, i) => (
-                      <li key={label} className={i < snap.step ? "is-done" : i === snap.step ? "is-active" : undefined}>
+                    {[t("connectStepSignaling"), t("connectStepMedia"), t("connectStepCamera")].map((label, i) => (
+                      <li key={i} className={i < snap.step ? "is-done" : i === snap.step ? "is-active" : undefined}>
                         <span className="dot" aria-hidden="true" /> {label}
                       </li>
                     ))}
@@ -212,19 +221,19 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
                     {phase === "revoked" ? (
                       <>
                         <button type="button" className="btn btn--primary" onClick={() => onLeaveRevoked(false)}>
-                          Kembali ke siaga
+                          {t("btnBackToStandby")}
                         </button>
                         <button type="button" className="btn btn--ghost" onClick={() => onLeaveRevoked(true)}>
-                          Buka pengaturan
+                          {t("btnOpenSettings")}
                         </button>
                       </>
                     ) : (
                       <>
                         <button type="button" className="btn btn--primary" onClick={() => void viewer.current?.start()}>
-                          {phase === "disconnected" ? "Coba sambung lagi" : "Coba lagi"}
+                          {phase === "disconnected" ? t("btnReconnect") : t("btnRetry")}
                         </button>
                         <button type="button" className="btn btn--ghost" onClick={() => viewer.current?.reset()}>
-                          Kembali ke siaga
+                          {t("btnBackToStandby")}
                         </button>
                       </>
                     )}
@@ -237,12 +246,12 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
               <div className="screen__controls">
                 <button type="button" className="control" aria-pressed={snap.muted} onClick={() => viewer.current?.setMuted(!snap.muted)}>
                   <Icon name={snap.muted ? "mute" : "sound"} />
-                  <span>{snap.muted ? (snap.audioBlocked ? "Ketuk untuk nyalakan audio" : "Nyalakan audio") : "Bisukan audio"}</span>
+                  <span>{snap.muted ? (snap.audioBlocked ? t("btnTapUnmute") : t("btnUnmute")) : t("btnMute")}</span>
                 </button>
-                <span className="mono control__spec">{snap.spec ?? "Mengukur…"}</span>
+                <span className="mono control__spec">{snap.spec ?? t("specMeasuring")}</span>
                 <button type="button" className="control control--stop" onClick={() => viewer.current?.stop()}>
                   <Icon name="stop" />
-                  <span>Berhenti Pantau</span>
+                  <span>{t("btnStopWatching")}</span>
                 </button>
               </div>
             )}
@@ -255,21 +264,23 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
                 <span>{wakeLabel}</span>
               </span>
               <span className="statusline__item mono" data-testid="connection-line">
-                {live ? `WebRTC · DTLS-SRTP · ${snap.path ? PATH_LABEL[snap.path] : "jalur diperiksa"}` : `Signaling ${link === "online" ? "tersambung" : link === "connecting" ? "menyambung" : "terputus"}`}
+                {live
+                  ? t("connLineLive", { path: snap.path ? pathLabel(snap.path, lang) : t("connLinePathChecking") })
+                  : t("connLineSignaling", { state: signalingStateLabel })}
               </span>
             </div>
             {(wake === "unsupported" || wake === "denied") && (
               <details className="wake-help">
-                <summary>Layar bisa tidur sendiri. Apa yang bisa dilakukan?</summary>
-                <p>iOS sebelum 18.4 belum menyediakan Wake Lock di mode PWA. Buka Nookwatch di tab Safari biasa, atau atur Auto-Lock perangkat lebih lama selama memantau.</p>
+                <summary>{t("wakeHelpSummary")}</summary>
+                <p>{t("wakeHelpBody")}</p>
               </details>
             )}
-            <p className="disclaimer">Alat pemantauan umum, bukan alat medis dan bukan pengganti pengawasan langsung. Jangan andalkan untuk keadaan darurat.</p>
+            <p className="disclaimer">{t("viewerDisclaimer")}</p>
           </div>
 
           <div className="viewer-actions">
             <button type="button" className="btn btn--ghost" onClick={onGoSettings}>
-              Atur jaringan dan TURN
+              {t("btnConfigureNetwork")}
             </button>
           </div>
         </div>
@@ -277,9 +288,9 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
         <aside className="viewer-side">
           <section className="sheet" aria-labelledby="devices-title">
             <header className="sheet__head">
-              <h3 id="devices-title">Perangkat terpasang</h3>
+              <h3 id="devices-title">{t("devicesTitle")}</h3>
               <span className={`tag${room && room.watching > 0 ? " tag--live" : ""}`} data-testid="watch-count">
-                {revoked ? "Tidak tersambung" : room ? `${room.watching}/${room.limit} memantau` : "…"}
+                {revoked ? t("watchCountNotConnected") : room ? t("watchCountActive", { watching: room.watching, limit: room.limit }) : "…"}
               </span>
             </header>
             <ul className="device-list" data-testid="device-list">
@@ -288,15 +299,15 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
                   <div className="device__main">
                     <strong>
                       {d.name}
-                      {d.you ? " · perangkat ini" : ""}
+                      {d.you ? t("deviceThisDevice") : ""}
                     </strong>
                     <span>
-                      {d.role === "camera" ? "Kamera" : "Viewer"} · {deviceStatus(d, room?.watching ?? 0)}
+                      {d.role === "camera" ? t("roleCamera") : t("roleViewer")} · {deviceStatus(d, room?.watching ?? 0, lang)}
                     </span>
                   </div>
                   {d.role === "viewer" && !d.revoked_at && !revoked && (
                     <button type="button" className="btn btn--sm btn--ghost" onClick={() => setConfirm({ kind: "one", device: d })}>
-                      Cabut akses
+                      {t("btnRevokeAccess")}
                     </button>
                   )}
                 </li>
@@ -307,43 +318,39 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
               <div className="rail-actions">
                 <button type="button" className="btn btn--danger btn--block" onClick={() => setConfirm({ kind: "all" })}>
                   <Icon name="stop" />
-                  <span>Cabut semua sesi viewer</span>
+                  <span>{t("btnRevokeAll")}</span>
                 </button>
               </div>
             )}
-            <p className="note">Mencabut akses memutus sesi yang sedang berjalan dan membatalkan token perangkat itu.</p>
+            <p className="note">{t("devicesNote")}</p>
           </section>
 
           <section className="sheet" aria-labelledby="audit-title">
             <header className="sheet__head">
-              <h3 id="audit-title">Audit ringkas</h3>
-              <span className="tag">Append-only</span>
+              <h3 id="audit-title">{t("auditTitle")}</h3>
+              <span className="tag">{t("auditTag")}</span>
             </header>
             <ol className="audit" data-testid="audit-list">
               {events.map((e) => (
                 <li key={e.id}>
-                  <time dateTime={e.at}>{shortTime(e.at)}</time>
+                  <time dateTime={e.at}>{shortTime(e.at, new Date(), lang)}</time>
                   <span className="mono">{e.event}</span>
                   {e.detail && <p>{e.detail}</p>}
                 </li>
               ))}
-              {events.length === 0 && <li className="audit__empty">Belum ada peristiwa.</li>}
+              {events.length === 0 && <li className="audit__empty">{t("auditEmpty")}</li>}
             </ol>
-            <p className="note">Log mencatat peristiwa koneksi, bukan isi video atau audio.</p>
+            <p className="note">{t("auditNote")}</p>
           </section>
         </aside>
       </div>
 
       {confirm && (
         <ConfirmDialog
-          kicker="Cabut sesi"
-          title={confirm.kind === "all" ? "Cabut semua sesi viewer?" : `Cabut akses ${confirm.device.name}?`}
-          body={
-            confirm.kind === "all"
-              ? "Semua viewer, termasuk perangkat ini, langsung terputus. Kamera mati bila tidak ada lagi yang memantau."
-              : "Perangkat ini langsung terputus dan tokennya tidak bisa dipakai lagi."
-          }
-          action={confirm.kind === "all" ? "Ya, cabut semua" : "Ya, cabut akses"}
+          kicker={t("confirmRevokeKicker")}
+          title={confirm.kind === "all" ? t("confirmRevokeAllTitle") : t("confirmRevokeOneTitle", { name: confirm.device.name })}
+          body={confirm.kind === "all" ? t("confirmRevokeAllBody") : t("confirmRevokeOneBody")}
+          action={confirm.kind === "all" ? t("confirmRevokeAllAction") : t("confirmRevokeOneAction")}
           onConfirm={() => void doRevoke(confirm)}
           onClose={() => setConfirm(null)}
         />

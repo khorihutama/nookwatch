@@ -14,23 +14,28 @@ describe("checkIceUri", () => {
   });
 
   it.each([
-    ["", "kosong"],
-    ["http://turn.example.com", "Skema"],
-    ["ws://turn.example.com", "Skema"],
-    ["turn.example.com:3478", "Skema"],
-    ["turn:", "belum lengkap"],
-    ["turn: host", "spasi"],
+    ["", "empty"],
+    ["http://turn.example.com", "Scheme"],
+    ["ws://turn.example.com", "Scheme"],
+    ["turn.example.com:3478", "Scheme"],
+    ["turn:", "incomplete"],
+    ["turn: host", "spaces"],
     ["turn://turn.example.com", "//"],
     ["turn:user@turn.example.com", "@"],
     ["turn:turn.example.com:0", "Port"],
     ["turn:turn.example.com:70000", "Port"],
     ["turn:turn.example.com?transport=sctp", "transport"],
-    ["stun:stun.example.com?transport=udp", "parameter"],
-    ["STUN:stun.example.com", "Skema"],
+    ["stun:stun.example.com?transport=udp", "query parameters"],
+    ["STUN:stun.example.com", "Scheme"],
   ])("rejects %s", (u, hint) => {
     const c = checkIceUri(u);
     expect(c.ok).toBe(false);
     if (!c.ok) expect(c.message).toContain(hint);
+  });
+  it("supports Indonesian validation messages when lang is id", () => {
+    const c = checkIceUri("http://turn.example.com", "id");
+    expect(c.ok).toBe(false);
+    if (!c.ok) expect(c.message).toContain("Skema");
   });
 });
 
@@ -41,7 +46,8 @@ describe("checkTurnForm", () => {
     expect(checkTurnForm({ ...base, enabled: false, urls: "http://x" })).toEqual({});
   });
   it("requires a URL when on", () => {
-    expect(checkTurnForm(base).urls).toBe("URL TURN wajib diisi saat Custom TURN aktif.");
+    expect(checkTurnForm(base).urls).toBe("TURN URL is required when Custom TURN is enabled.");
+    expect(checkTurnForm(base, "id").urls).toBe("URL TURN wajib diisi saat Custom TURN aktif.");
   });
   it("needs credentials for turn: but not for stun:", () => {
     const e = checkTurnForm({ ...base, urls: "turn:turn.example.com:3478?transport=udp" });
@@ -50,7 +56,7 @@ describe("checkTurnForm", () => {
     expect(checkTurnForm({ ...base, urls: "stun:stun.l.google.com:19302" })).toEqual({});
   });
   it("checks every URL in the list", () => {
-    expect(checkTurnForm({ ...base, urls: "stun:ok.example.com, http://bad.example.com", username: "u", credential: "c" }).urls).toContain("Skema");
+    expect(checkTurnForm({ ...base, urls: "stun:ok.example.com, http://bad.example.com", username: "u", credential: "c" }).urls).toContain("Scheme");
   });
 });
 

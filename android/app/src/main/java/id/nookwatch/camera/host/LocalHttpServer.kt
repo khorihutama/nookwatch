@@ -283,7 +283,7 @@ class LocalHttpServer(
             output,
             403,
             "application/json; charset=utf-8",
-            """{"error":{"code":"origin_not_allowed","message":"Origin tidak diizinkan."}}""".toByteArray(Charsets.UTF_8),
+            """{"error":{"code":"origin_not_allowed","message":"Origin not allowed."}}""".toByteArray(Charsets.UTF_8),
             hdrs,
         )
     }
@@ -330,7 +330,7 @@ class LocalHttpServer(
                 output,
                 429,
                 "application/json; charset=utf-8",
-                """{"error":{"code":"rate_limited","message":"Terlalu banyak percobaan."}}""".toByteArray(Charsets.UTF_8),
+                """{"error":{"code":"rate_limited","message":"Too many attempts."}}""".toByteArray(Charsets.UTF_8),
                 hdrs,
             )
             return
@@ -554,9 +554,9 @@ class LocalHttpServer(
     private fun readHttpRequest(input: BufferedInputStream): ParseResult {
         val requestLine = readLine(input, MAX_LINE_BYTES) ?: return ParseResult.Eof
         if (requestLine.isEmpty()) return ParseResult.Eof
-        if (hasControlChars(requestLine)) return ParseResult.Error(400, "Permintaan HTTP tidak valid.")
+        if (hasControlChars(requestLine)) return ParseResult.Error(400, "Invalid HTTP request.")
         val parts = requestLine.split(' ')
-        if (parts.size < 2) return ParseResult.Error(400, "Baris permintaan HTTP tidak valid.")
+        if (parts.size < 2) return ParseResult.Error(400, "Invalid HTTP request line.")
         val method = parts[0].uppercase()
         val rawTarget = parts[1]
         val qIdx = rawTarget.indexOf('?')
@@ -569,20 +569,20 @@ class LocalHttpServer(
             val line = readLine(input, MAX_LINE_BYTES) ?: return ParseResult.Eof
             if (line.isEmpty()) break
             headerBytes += line.length + 2
-            if (headerBytes > MAX_HEADER_BYTES) return ParseResult.Error(400, "Header HTTP terlalu besar.")
-            if (hasControlChars(line)) return ParseResult.Error(400, "Header HTTP mengandung karakter ilegal.")
+            if (headerBytes > MAX_HEADER_BYTES) return ParseResult.Error(400, "HTTP headers too large.")
+            if (hasControlChars(line)) return ParseResult.Error(400, "HTTP header contains invalid characters.")
             val colon = line.indexOf(':')
-            if (colon <= 0) return ParseResult.Error(400, "Format header HTTP tidak valid.")
+            if (colon <= 0) return ParseResult.Error(400, "Invalid HTTP header format.")
             val name = line.substring(0, colon).trim().lowercase()
             val value = line.substring(colon + 1).trim()
             if (name == "content-length" && headers.containsKey(name) && headers[name] != value) {
-                return ParseResult.Error(400, "Content-Length ganda tidak valid.")
+                return ParseResult.Error(400, "Duplicate Content-Length header.")
             }
             headers[name] = value
         }
 
         if (headers.containsKey("transfer-encoding")) {
-            return ParseResult.Error(501, "Transfer-Encoding tidak didukung.")
+            return ParseResult.Error(501, "Transfer-Encoding is not supported.")
         }
 
         val rawLen = headers["content-length"]
@@ -590,15 +590,15 @@ class LocalHttpServer(
             0
         } else {
             if (rawLen.isEmpty() || !rawLen.all { it in '0'..'9' }) {
-                return ParseResult.Error(400, "Content-Length tidak valid.")
+                return ParseResult.Error(400, "Invalid Content-Length.")
             }
             val parsed = rawLen.toIntOrNull()
-                ?: return ParseResult.Error(400, "Content-Length tidak valid.")
-            if (parsed < 0) return ParseResult.Error(400, "Content-Length tidak valid.")
+                ?: return ParseResult.Error(400, "Invalid Content-Length.")
+            if (parsed < 0) return ParseResult.Error(400, "Invalid Content-Length.")
             parsed
         }
         if (contentLength > MAX_BODY_BYTES) {
-            return ParseResult.Error(413, "Body terlalu besar.")
+            return ParseResult.Error(413, "Request body too large.")
         }
         val bodyBytes = ByteArray(contentLength)
         if (contentLength > 0) readFully(input, bodyBytes)

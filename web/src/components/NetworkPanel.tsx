@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
 import { Api, describeError } from "../lib/api";
+import { useI18n } from "../lib/i18nContext";
 import { DEFAULT_NETWORK, isCustomised, type NetworkSettings } from "../lib/storage";
 import { checkSignalingUrl, checkTurnForm, type TurnErrors } from "../lib/validate";
 import { Icon } from "./Icons";
@@ -13,8 +14,12 @@ interface Props {
 }
 
 type Errors = TurnErrors & { signaling?: string };
+type FieldKey = keyof Errors;
+type ProbeState = { kind: "ok"; host: string } | { kind: "not_ok" } | { kind: "err"; error: unknown } | null;
+type StatusState = { kind: "check_fields" } | { kind: "saved" } | { kind: "reset" } | { kind: "custom"; text: string; warn: boolean } | null;
 
 export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
+  const { lang, t } = useI18n();
   const id = {
     sw: useId(),
     urls: useId(),
@@ -30,35 +35,42 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
     sigErr: useId(),
   };
   const [form, setForm] = useState<NetworkSettings>(network);
-  const [errors, setErrors] = useState<Errors>({});
+  const [touched, setTouched] = useState<Partial<Record<FieldKey, boolean>>>({});
   const [showCred, setShowCred] = useState(false);
-  const [status, setStatus] = useState<{ text: string; warn: boolean } | null>(null);
-  const [probe, setProbe] = useState<{ text: string; warn: boolean } | null>(null);
+  const [statusState, setStatusState] = useState<StatusState>(null);
+  const [probeState, setProbeState] = useState<ProbeState>(null);
   const [probing, setProbing] = useState(false);
 
   const set = <K extends keyof NetworkSettings>(k: K, v: NetworkSettings[K]) => setForm((f) => ({ ...f, [k]: v }));
 
   function validate(f: NetworkSettings): Errors {
-    const e: Errors = checkTurnForm({ enabled: f.customTurn, urls: f.turnUrls, username: f.turnUsername, credential: f.turnCredential });
+    const e: Errors = checkTurnForm({ enabled: f.customTurn, urls: f.turnUrls, username: f.turnUsername, credential: f.turnCredential }, lang);
     if (f.signalingUrl.trim() !== "") {
-      const c = checkSignalingUrl(f.signalingUrl);
+      const c = checkSignalingUrl(f.signalingUrl, lang);
       if (!c.ok) e.signaling = c.message;
     }
     return e;
   }
 
-  // Validate one field on blur, keeping the other messages as they are.
-  const blur = (k: keyof Errors) => () => setErrors((prev) => ({ ...prev, [k]: validate(form)[k] }));
+  const allErrors = validate(form);
+  const errors: Errors = {
+    urls: touched.urls ? allErrors.urls : undefined,
+    username: touched.username ? allErrors.username : undefined,
+    credential: touched.credential ? allErrors.credential : undefined,
+    signaling: touched.signaling ? allErrors.signaling : undefined,
+  };
+
+  const blur = (k: FieldKey) => () => setTouched((prev) => ({ ...prev, [k]: true }));
 
   function submit(e: FormEvent) {
     e.preventDefault();
+    setTouched({ urls: true, username: true, credential: true, signaling: true });
     const errs = validate(form);
-    setErrors(errs);
     if (Object.values(errs).some(Boolean)) {
-      setStatus({ text: "Periksa kolom yang ditandai sebelum menyimpan.", warn: true });
+      setStatusState({ kind: "check_fields" });
       return;
     }
-    const sig = form.signalingUrl.trim() ? checkSignalingUrl(form.signalingUrl) : null;
+    const sig = form.signalingUrl.trim() ? checkSignalingUrl(form.signalingUrl, lang) : null;
     const clean: NetworkSettings = {
       ...form,
       turnUrls: form.customTurn ? form.turnUrls.trim() : "",
@@ -68,72 +80,93 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
     };
     setForm(clean);
     const note = onSave(clean);
-    setStatus({ text: note ?? "Tersimpan di perangkat ini.", warn: !!note });
+    setStatusState(note ? { kind: "custom", text: note, warn: true } : { kind: "saved" });
   }
 
   function reset() {
     onReset();
     setForm({ ...DEFAULT_NETWORK });
-    setErrors({});
+    setTouched({});
     setShowCred(false);
-    setProbe(null);
-    setStatus({ text: "Pengaturan dikembalikan ke default. Data lokal dihapus.", warn: false });
+    setProbeState(null);
+    setStatusState({ kind: "reset" });
   }
 
   async function test() {
     let origin = "";
     if (form.signalingUrl.trim()) {
-      const c = checkSignalingUrl(form.signalingUrl);
+      const c = checkSignalingUrl(form.signalingUrl, lang);
       if (!c.ok) {
-        setErrors((prev) => ({ ...prev, signaling: c.message }));
+        setTouched((prev) => ({ ...prev, signaling: true }));
         return;
       }
       origin = c.origin;
     }
     setProbing(true);
-    setProbe(null);
+    setProbeState(null);
     try {
       const h = await new Api(origin, null).health();
-      setProbe(h.status === "ok" ? { text: `Server menjawab (${origin ? new URL(origin).host : location.host}).`, warn: false } : { text: "Server menjawab tanpa status ok.", warn: true });
+      const host = origin ? new URL(origin).host : typeof location !== "undefined" ? location.host : "localhost";
+      setProbeState(h.status === "ok" ? { kind: "ok", host } : { kind: "not_ok" });
     } catch (err) {
-      setProbe({ text: describeError(err), warn: true });
+      setProbeState({ kind: "err", error: err });
     } finally {
       setProbing(false);
     }
   }
+
+  const probe =
+    probeState === null
+      ? null
+      : probeState.kind === "ok"
+        ? { text: t("netProbeOk", { host: probeState.host }), warn: false }
+        : probeState.kind === "not_ok"
+          ? { text: t("netProbeNotOk"), warn: true }
+          : { text: describeError(probeState.error, lang), warn: true };
+
+  const status =
+    statusState === null
+      ? null
+      : statusState.kind === "check_fields"
+        ? { text: t("netStatusCheckFields"), warn: true }
+        : statusState.kind === "saved"
+          ? { text: t("netStatusSaved"), warn: false }
+          : statusState.kind === "reset"
+            ? { text: t("netStatusReset"), warn: false }
+            : { text: statusState.text, warn: statusState.warn };
 
   const turnOff = !form.customTurn;
 
   return (
     <section className="panel" aria-labelledby="net-title">
       <div className="panel__head">
-        <p className="kicker">Jaringan dan relay</p>
-        <h2 id="net-title">Koneksi</h2>
-        <p className="lede">Di Wi-Fi yang sama, video tetap langsung antar perangkat. Relay hanya dipakai saat jaringan memisahkan kalian.</p>
+        <p className="kicker">{t("netKicker")}</p>
+        <h2 id="net-title">{t("netTitle")}</h2>
+        <p className="lede">{t("netLede")}</p>
       </div>
 
       <div className="net-layout">
         <form className="sheet net-form" onSubmit={submit} noValidate>
           <header className="sheet__head">
-            <h3>Pengaturan koneksi</h3>
+            <h3>{t("netCardTitle")}</h3>
             <span className="tag" data-testid="saved-tag">
-              {isCustomised(network) ? "Kustom" : "Default"}
+              {isCustomised(network) ? t("tagCustom") : t("tagDefault")}
             </span>
           </header>
 
           <div className="switch-row">
             <div>
               <label className="switch-label" htmlFor={id.sw}>
-                Gunakan Custom TURN sendiri
+                {t("netTurnSwitchLabel")}
               </label>
-              <p className="field-hint">Untuk pengguna yang ingin memakai server TURN sendiri. Kredensial tetap di perangkat ini.</p>
+              <p className="field-hint">{t("netTurnSwitchHint")}</p>
             </div>
             <input className="switch" type="checkbox" id={id.sw} checked={form.customTurn} onChange={(e) => set("customTurn", e.target.checked)} />
           </div>
 
           <div className={turnOff ? "turn-fields is-disabled" : "turn-fields"}>
             <div className="field">
-              <label htmlFor={id.urls}>URL server TURN/STUN</label>
+              <label htmlFor={id.urls}>{t("netTurnUrlsLabel")}</label>
               <input
                 id={id.urls}
                 type="text"
@@ -149,7 +182,9 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
                 onBlur={blur("urls")}
               />
               <p className="field-hint" id={id.urlsHint}>
-                Terima <span className="mono">stun:</span>, <span className="mono">stuns:</span>, <span className="mono">turn:</span>, <span className="mono">turns:</span>. Pisahkan beberapa URL dengan koma.
+                {t("netTurnUrlsHintPrefix")}
+                <span className="mono">stun:</span>, <span className="mono">stuns:</span>, <span className="mono">turn:</span>, <span className="mono">turns:</span>
+                {t("netTurnUrlsHintSuffix")}
               </p>
               <p className="field-error" id={id.urlsErr} hidden={!errors.urls}>
                 {errors.urls}
@@ -157,7 +192,7 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
             </div>
 
             <div className="field">
-              <label htmlFor={id.user}>Username</label>
+              <label htmlFor={id.user}>{t("netUsernameLabel")}</label>
               <input
                 id={id.user}
                 type="text"
@@ -172,7 +207,10 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
                 onBlur={blur("username")}
               />
               <p className="field-hint">
-                Diperlukan untuk <span className="mono">turn:</span> dan <span className="mono">turns:</span>.
+                {t("netUsernameHintPrefix")}
+                <span className="mono">turn:</span>
+                {t("netUsernameHintJoin")}
+                <span className="mono">turns:</span>.
               </p>
               <p className="field-error" id={id.userErr} hidden={!errors.username}>
                 {errors.username}
@@ -180,14 +218,14 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
             </div>
 
             <div className="field">
-              <label htmlFor={id.cred}>Credential</label>
+              <label htmlFor={id.cred}>{t("netCredentialLabel")}</label>
               <div className="field__with-button">
                 <input
                   id={id.cred}
                   type={showCred ? "text" : "password"}
                   autoComplete="new-password"
                   spellCheck={false}
-                  placeholder="Kredensial TURN"
+                  placeholder={t("netCredentialPlaceholder")}
                   disabled={turnOff}
                   value={form.turnCredential}
                   aria-invalid={errors.credential ? true : undefined}
@@ -196,11 +234,11 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
                   onBlur={blur("credential")}
                 />
                 <button type="button" className="btn btn--sm btn--ghost" aria-pressed={showCred} disabled={turnOff} onClick={() => setShowCred((v) => !v)}>
-                  {showCred ? "Sembunyikan" : "Lihat"}
+                  {showCred ? t("netBtnHide") : t("netBtnShow")}
                 </button>
               </div>
               <p className="field-hint" id={id.credHint}>
-                Hanya dipakai browser ini untuk membuat alokasi TURN. Tidak dikirim ke server Nookwatch dan tidak masuk log.
+                {t("netCredentialHint")}
               </p>
               <p className="field-error" id={id.credErr} hidden={!errors.credential}>
                 {errors.credential}
@@ -209,7 +247,7 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
           </div>
 
           <div className="field">
-            <label htmlFor={id.sig}>URL server signaling (opsional)</label>
+            <label htmlFor={id.sig}>{t("netSigUrlLabel")}</label>
             <div className="field__with-button">
               <input
                 id={id.sig}
@@ -225,11 +263,15 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
                 onBlur={blur("signaling")}
               />
               <button type="button" className="btn btn--sm btn--ghost" onClick={() => void test()} disabled={probing}>
-                {probing ? "Menguji…" : "Uji koneksi"}
+                {probing ? t("netBtnTesting") : t("netBtnTest")}
               </button>
             </div>
             <p className="field-hint" id={id.sigHint}>
-              Harus <span className="mono">https://</span> atau <span className="mono">wss://</span>. Kosongkan untuk memakai server yang melayani halaman ini.
+              {t("netSigUrlHintPrefix")}
+              <span className="mono">https://</span>
+              {t("netSigUrlHintOr")}
+              <span className="mono">wss://</span>
+              {t("netSigUrlHintSuffix")}
             </p>
             <p className="field-error" id={id.sigErr} hidden={!errors.signaling}>
               {errors.signaling}
@@ -244,20 +286,20 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
           <div className="callout">
             <Icon name="lock" />
             <div>
-              <strong>Disimpan lokal di perangkat ini saja, tidak pernah dikirim ke server.</strong>
-              <p>Kredensial dipakai browser untuk membuat koneksi TURN dan bisa dihapus kapan saja dengan Reset.</p>
+              <strong>{t("netCalloutTitle")}</strong>
+              <p>{t("netCalloutBody")}</p>
             </div>
           </div>
 
           <div className="form-actions">
             <button type="submit" className="btn btn--primary">
-              Simpan pengaturan
+              {t("netBtnSave")}
             </button>
             <button type="button" className="btn btn--ghost" onClick={reset}>
-              Reset ke default
+              {t("netBtnReset")}
             </button>
           </div>
-          {paired && <p className="form-help">Mengganti server signaling memutus pairing perangkat ini; pasangkan ulang setelahnya.</p>}
+          {paired && <p className="form-help">{t("netPairedServerHint")}</p>}
           <p className={`form-status${status?.warn ? " is-warn" : ""}`} role="status" aria-live="polite" data-testid="form-status">
             {status?.text}
           </p>
@@ -266,57 +308,57 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
         <aside className="net-side">
           <section className="sheet">
             <header className="sheet__head">
-              <h3>Jalur yang dipakai</h3>
+              <h3>{t("netPathsTitle")}</h3>
             </header>
             <ol className="path-list">
               <li>
-                <span className="path-key">P2P lokal</span>
-                <span>Wi-Fi yang sama</span>
-                <span className="mono">0 GB relay</span>
+                <span className="path-key">{t("pathP2p")}</span>
+                <span>{t("netPathLocalDesc")}</span>
+                <span className="mono">{t("netPathLocalQuota")}</span>
               </li>
               <li>
-                <span className="path-key">STUN</span>
-                <span>NAT berbeda, masih langsung</span>
-                <span className="mono">0 GB relay</span>
+                <span className="path-key">{t("pathStun")}</span>
+                <span>{t("netPathStunDesc")}</span>
+                <span className="mono">{t("netPathLocalQuota")}</span>
               </li>
               <li>
-                <span className="path-key">TURN default</span>
-                <span>Relay dari server Nookwatch</span>
-                <span className="mono">kuota relay</span>
+                <span className="path-key">{t("pathTurn")}</span>
+                <span>{t("netPathTurnDesc")}</span>
+                <span className="mono">{t("netPathTurnQuota")}</span>
               </li>
               <li>
-                <span className="path-key">Custom TURN</span>
-                <span>Server pilihanmu</span>
-                <span className="mono">di luar kuota</span>
+                <span className="path-key">{t("pathCustom")}</span>
+                <span>{t("netPathCustomDesc")}</span>
+                <span className="mono">{t("netPathCustomQuota")}</span>
               </li>
             </ol>
-            <p className="note">Jalur dipilih otomatis oleh ICE dan dibaca dari statistik WebRTC. Mode STUN saja tidak menjamin koneksi di jaringan yang ketat.</p>
+            <p className="note">{t("netPathsNote")}</p>
           </section>
 
           <section className="sheet">
             <header className="sheet__head">
-              <h3>Batas MVP</h3>
+              <h3>{t("netLimitsTitle")}</h3>
             </header>
             <dl className="facts facts--compact">
               <div>
-                <dt>Viewer</dt>
+                <dt>{t("netLimitViewerTerm")}</dt>
                 <dd>
-                  <strong>Maksimal 2</strong>
-                  <span>Serentak</span>
+                  <strong>{t("netLimitViewerVal")}</strong>
+                  <span>{t("netLimitViewerSub")}</span>
                 </dd>
               </div>
               <div>
-                <dt>Media</dt>
+                <dt>{t("netLimitMediaTerm")}</dt>
                 <dd>
-                  <strong>DTLS-SRTP</strong>
-                  <span>Wajib untuk semua jalur</span>
+                  <strong>{t("netLimitMediaVal")}</strong>
+                  <span>{t("netLimitMediaSub")}</span>
                 </dd>
               </div>
               <div>
-                <dt>Rekaman</dt>
+                <dt>{t("netLimitRecordingTerm")}</dt>
                 <dd>
-                  <strong>Tidak ada</strong>
-                  <span>Tidak disimpan di server</span>
+                  <strong>{t("netLimitRecordingVal")}</strong>
+                  <span>{t("netLimitRecordingSub")}</span>
                 </dd>
               </div>
             </dl>
@@ -324,9 +366,9 @@ export function NetworkPanel({ network, paired, onSave, onReset }: Props) {
 
           <section className="sheet sheet--quiet">
             <header className="sheet__head">
-              <h3>Yang tidak dikirim</h3>
+              <h3>{t("netNotSentTitle")}</h3>
             </header>
-            <p className="note">Isi video dan audio tetap di jalur DTLS-SRTP. Server signaling hanya melihat metadata sesi, bukan frame, suara, atau kredensial TURN milikmu.</p>
+            <p className="note">{t("netNotSentNote")}</p>
           </section>
         </aside>
       </div>

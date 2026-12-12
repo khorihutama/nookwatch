@@ -4,23 +4,25 @@ import { PairPanel } from "./components/PairPanel";
 import { ViewerPanel } from "./components/ViewerPanel";
 import { IconSprite } from "./components/Icons";
 import { Api } from "./lib/api";
+import type { Lang } from "./lib/i18n";
+import { I18nProvider, useI18n } from "./lib/i18nContext";
 import { SignalingClient, type LinkStatus, type RoomState } from "./lib/signaling";
-import { clearSession, loadNetwork, loadSession, resetNetwork, saveNetwork, saveSession, type NetworkSettings, type Session } from "./lib/storage";
+import { clearSession, loadNetwork, loadSession, resetNetwork, saveNetwork, saveSession, type KV, type NetworkSettings, type Session } from "./lib/storage";
 import { wsUrl } from "./lib/validate";
 
 type Tab = "viewer" | "network";
-const TABS: { id: Tab; label: string }[] = [
-  { id: "viewer", label: "Viewer" },
-  { id: "network", label: "Jaringan" },
-];
+const TAB_IDS: Tab[] = ["viewer", "network"];
 
-const kv = window.localStorage;
+const defaultKv: KV | null = typeof window !== "undefined" ? window.localStorage : null;
 
 /** Keeps one signaling connection per paired session. */
 function useSignaling(session: Session | null) {
   const [link, setLink] = useState<LinkStatus>("offline");
   const [room, setRoom] = useState<RoomState | null>(null);
-  const client = useMemo(() => (session ? new SignalingClient(wsUrl(session.server || location.origin), session.token) : null), [session]);
+  const client = useMemo(
+    () => (session ? new SignalingClient(wsUrl(session.server || (typeof location !== "undefined" ? location.origin : "http://127.0.0.1")), session.token) : null),
+    [session],
+  );
 
   useEffect(() => {
     if (!client) return;
@@ -40,9 +42,10 @@ function useSignaling(session: Session | null) {
   return { client, link, room };
 }
 
-export function App() {
-  const [session, setSession] = useState<Session | null>(() => loadSession(kv));
-  const [network, setNetwork] = useState<NetworkSettings>(() => loadNetwork(kv));
+function AppShell({ kv }: { kv: KV | null }) {
+  const { lang, setLang, t } = useI18n();
+  const [session, setSession] = useState<Session | null>(() => (kv ? loadSession(kv) : null));
+  const [network, setNetwork] = useState<NetworkSettings>(() => (kv ? loadNetwork(kv) : { customTurn: false, turnUrls: "", turnUsername: "", turnCredential: "", signalingUrl: "" }));
   const [tab, setTab] = useState<Tab>("viewer");
   const [toast, setToast] = useState<string | null>(null);
   // Bumped when settings change outside the form, so the form reloads them.
@@ -60,70 +63,75 @@ export function App() {
   }, []);
 
   function paired(s: Session) {
-    saveSession(kv, s);
+    if (kv) saveSession(kv, s);
     if (s.server !== network.signalingUrl) {
       const n = { ...network, signalingUrl: s.server };
-      saveNetwork(kv, n);
+      if (kv) saveNetwork(kv, n);
       setNetwork(n);
       setNetVersion((v) => v + 1);
     }
     setSession(s);
-    showToast(`Perangkat terpasang ke ${s.roomName}.`);
+    showToast(t("pairedToast", { room: s.roomName }));
   }
 
   function leaveRevoked(thenSettings: boolean) {
-    clearSession(kv);
+    if (kv) clearSession(kv);
     setSession(null);
     if (thenSettings) setTab("network");
   }
 
   function saveNet(n: NetworkSettings): string | null {
-    saveNetwork(kv, n);
+    if (kv) saveNetwork(kv, n);
     setNetwork(n);
     if (session && session.server !== n.signalingUrl) {
-      clearSession(kv);
+      if (kv) clearSession(kv);
       setSession(null);
-      return "Tersimpan. Server berganti, jadi pairing perangkat ini dihapus; pasangkan ulang.";
+      return t("serverChangedResetPairing");
     }
     return null;
   }
 
   function resetNet() {
-    resetNetwork(kv);
-    setNetwork(loadNetwork(kv));
+    if (kv) resetNetwork(kv);
+    setNetwork(kv ? loadNetwork(kv) : { customTurn: false, turnUrls: "", turnUsername: "", turnCredential: "", signalingUrl: "" });
     setNetVersion((v) => v + 1);
     if (session && session.server !== "") {
-      clearSession(kv);
+      if (kv) clearSession(kv);
       setSession(null);
     }
   }
 
   function onTabKey(e: KeyboardEvent<HTMLDivElement>) {
-    const i = TABS.findIndex((t) => t.id === tab);
+    const i = TAB_IDS.indexOf(tab);
     let next = i;
-    if (e.key === "ArrowRight") next = (i + 1) % TABS.length;
-    else if (e.key === "ArrowLeft") next = (i - 1 + TABS.length) % TABS.length;
+    if (e.key === "ArrowRight") next = (i + 1) % TAB_IDS.length;
+    else if (e.key === "ArrowLeft") next = (i - 1 + TAB_IDS.length) % TAB_IDS.length;
     else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = TABS.length - 1;
+    else if (e.key === "End") next = TAB_IDS.length - 1;
     else return;
     e.preventDefault();
-    const t = TABS[next]!.id;
-    setTab(t);
-    tabRefs.current[t]?.focus();
+    const nextTab = TAB_IDS[next]!;
+    setTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
   }
 
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "viewer", label: t("tabViewer") },
+    { id: "network", label: t("tabNetwork") },
+  ];
+
   const status = !session
-    ? { state: "off", label: "Belum terpasang" }
+    ? { state: "off", label: t("statusNotPaired") }
     : link === "online"
-      ? { state: room?.you_watching ? "live" : "off", label: "WSS tersambung" }
+      ? { state: room?.you_watching ? "live" : "off", label: t("statusWssConnected") }
       : link === "connecting"
-        ? { state: "off", label: "Menyambung WSS" }
-        : { state: "error", label: link === "revoked" ? "Sesi dicabut" : "WSS terputus" };
+        ? { state: "off", label: t("statusWssConnecting") }
+        : { state: "error", label: link === "revoked" ? t("statusSessionRevoked") : t("statusWssDisconnected") };
 
   return (
     <>
       <a className="skip-link" href="#main">
-        Lewati ke konten
+        {t("skipToContent")}
       </a>
       <IconSprite />
 
@@ -133,6 +141,26 @@ export function App() {
             Nookwatch
           </a>
           <div className="topbar__right">
+            <div className="lang-toggle" role="group" aria-label={t("langSwitcherLabel")} data-testid="lang-toggle">
+              <button
+                type="button"
+                className={`lang-toggle__btn${lang === "en" ? " is-active" : ""}`}
+                aria-pressed={lang === "en"}
+                aria-label={t("langEnLabel")}
+                onClick={() => setLang("en")}
+              >
+                EN
+              </button>
+              <button
+                type="button"
+                className={`lang-toggle__btn${lang === "id" ? " is-active" : ""}`}
+                aria-pressed={lang === "id"}
+                aria-label={t("langIdLabel")}
+                onClick={() => setLang("id")}
+              >
+                ID
+              </button>
+            </div>
             <p className="topbar__status" data-global-state={status.state} data-testid="link-status">
               <span className="dot" aria-hidden="true" />
               <span>{status.label}</span>
@@ -141,23 +169,23 @@ export function App() {
         </div>
       </header>
 
-      <nav className="shell tabs" aria-label="Ruang Nookwatch">
-        <div className="tabs__list" role="tablist" aria-label="Pilih ruang" onKeyDown={onTabKey}>
-          {TABS.map((t) => (
+      <nav className="shell tabs" aria-label={t("navAriaLabel")}>
+        <div className="tabs__list" role="tablist" aria-label={t("tablistAriaLabel")} onKeyDown={onTabKey}>
+          {tabs.map((item) => (
             <button
-              key={t.id}
+              key={item.id}
               ref={(el) => {
-                tabRefs.current[t.id] = el;
+                tabRefs.current[item.id] = el;
               }}
               className="tab"
-              id={`tab-${t.id}`}
+              id={`tab-${item.id}`}
               role="tab"
-              aria-selected={tab === t.id}
-              aria-controls={`panel-${t.id}`}
-              tabIndex={tab === t.id ? 0 : -1}
-              onClick={() => setTab(t.id)}
+              aria-selected={tab === item.id}
+              aria-controls={`panel-${item.id}`}
+              tabIndex={tab === item.id ? 0 : -1}
+              onClick={() => setTab(item.id)}
             >
-              {t.label}
+              {item.label}
             </button>
           ))}
         </div>
@@ -189,9 +217,9 @@ export function App() {
       <footer className="footer">
         <div className="shell footer__inner">
           <p>
-            <strong>Nookwatch</strong> adalah alat pemantauan umum, bukan alat medis dan bukan pengganti pengawasan langsung.
+            <strong>{t("footerTitle")}</strong> {t("footerDisclaimer")}
           </p>
-          <p className="footer__note">Video dan audio mengalir langsung antar perangkat lewat WebRTC terenkripsi. Tidak ada rekaman yang disimpan.</p>
+          <p className="footer__note">{t("footerNote")}</p>
         </div>
       </footer>
 
@@ -199,5 +227,14 @@ export function App() {
         {toast}
       </div>
     </>
+  );
+}
+
+export function App({ initialLang, kv }: { initialLang?: Lang; kv?: KV | null } = {}) {
+  const storage = kv === undefined ? defaultKv : kv;
+  return (
+    <I18nProvider initialLang={initialLang} kv={storage}>
+      <AppShell kv={storage} />
+    </I18nProvider>
   );
 }

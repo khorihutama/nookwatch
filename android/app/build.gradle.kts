@@ -34,6 +34,13 @@ android {
         lintConfig = file("lint.xml")
         checkReleaseBuilds = false
     }
+
+    bundle {
+        language {
+            // Keep both EN and ID strings bundled for in-app language switching.
+            enableSplit = false
+        }
+    }
 }
 
 dependencies {
