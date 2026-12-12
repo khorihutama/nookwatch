@@ -40,3 +40,20 @@ export function parsePairInput(raw: string): PairParse {
 
 /** Formats a code as "482 913" for reading aloud. */
 export const formatCode = (code: string): string => `${code.slice(0, 3)} ${code.slice(3)}`;
+
+/**
+ * Parses a same-origin LAN pairing fragment opened from a phone's built-in
+ * camera QR scanner: #pair=v1&id=pair_...&k=...
+ * Uses the URL fragment so the pairing secret is never sent in HTTP requests.
+ */
+export function parsePairHash(hash: string): { pairingId: string; secret: string; uri: string } | null {
+  const s = hash.startsWith("#") ? hash.slice(1) : hash;
+  if (!s.startsWith("pair=")) return null;
+  const q = new URLSearchParams(s);
+  const id = q.get("id") ?? "";
+  const k = q.get("k") ?? "";
+  if (q.get("pair") !== "v1" || !/^pair_[0-9a-f]{32}$/.test(id) || !/^[A-Za-z0-9_-]{43}$/.test(k)) {
+    return null;
+  }
+  return { pairingId: id, secret: k, uri: `nookwatch://pair?v=1&id=${id}&k=${k}` };
+}

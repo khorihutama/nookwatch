@@ -1,6 +1,6 @@
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { Api, describeError } from "../lib/api";
-import { parsePairInput, type PairInput } from "../lib/pairing";
+import { parsePairHash, parsePairInput, type PairInput } from "../lib/pairing";
 import type { Session } from "../lib/storage";
 import { checkDeviceName } from "../lib/validate";
 import { Icon } from "./Icons";
@@ -28,6 +28,15 @@ export function PairPanel({ server, onPaired }: Props) {
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [fromLink, setFromLink] = useState(false);
+
+  useEffect(() => {
+    const h = parsePairHash(window.location.hash);
+    if (!h) return;
+    setInput(h.uri);
+    setFromLink(true);
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }, []);
 
   const parsed = input.trim() ? parsePairInput(input) : null;
   const qrServer = parsed?.ok && parsed.value.kind === "qr" ? parsed.value.server : null;
@@ -103,7 +112,7 @@ export function PairPanel({ server, onPaired }: Props) {
             <p className="field-hint" id={ids.pairHint}>
               {scanSupported()
                 ? "Pindai QR dengan kamera perangkat ini, atau ketik kode cadangan."
-                : "Browser ini belum bisa memindai QR. Ketik kode cadangan 6 digit atau tempel isi QR."}
+                : typeof window !== "undefined" && !window.isSecureContext ? "Di alamat HTTP lokal, pindai QR memakai kamera bawaan HP atau ketik kode cadangan 6 digit." : "Browser ini belum bisa memindai QR. Ketik kode cadangan 6 digit atau tempel isi QR."}
             </p>
             <p className="field-error" id={ids.pairErr} hidden={!inputError}>
               {inputError}
@@ -145,8 +154,8 @@ export function PairPanel({ server, onPaired }: Props) {
               {busy ? "Memasangkan…" : "Pasangkan perangkat"}
             </button>
           </div>
-          <p className="form-status is-warn" role="status" aria-live="polite">
-            {formError}
+          <p className={formError ? "form-status is-warn" : "form-status"} role="status" aria-live="polite">
+            {formError ?? (fromLink ? "Kode QR dari tautan sudah terisi. Ketuk Pasangkan perangkat." : "")}
           </p>
         </form>
 

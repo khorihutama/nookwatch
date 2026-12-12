@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCode, parsePairInput } from "./pairing";
+import { formatCode, parsePairHash, parsePairInput } from "./pairing";
 
 const id = "pair_" + "a1".repeat(16);
 const k = "A".repeat(42) + "z";
@@ -31,4 +31,20 @@ describe("parsePairInput", () => {
   it("formats codes for reading", () => {
     expect(formatCode("482913")).toBe("482 913");
   });
+});
+
+describe("parsePairHash", () => {
+  it("parses a valid LAN pairing fragment into canonical QR URI", () => {
+    expect(parsePairHash(`#pair=v1&id=${id}&k=${k}`)).toEqual({
+      pairingId: id,
+      secret: k,
+      uri: `nookwatch://pair?v=1&id=${id}&k=${k}`,
+    });
+  });
+  it.each(["", "#main", `#pair=v2&id=${id}&k=${k}`, `#pair=v1&id=bad&k=${k}`, `#pair=v1&id=${id}&k=short`])(
+    "ignores invalid fragment %s",
+    (raw) => {
+      expect(parsePairHash(raw)).toBeNull();
+    },
+  );
 });
