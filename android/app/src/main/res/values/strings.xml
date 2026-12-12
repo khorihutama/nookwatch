@@ -169,6 +169,9 @@
     <!-- Standalone local Wi-Fi host -->
     <string name="local_mode_switch">Mode mandiri (Wi-Fi lokal, tanpa server)</string>
     <string name="local_mode_hint">Ponsel ini menjalankan server lokal di Wi-Fi rumah. Viewer di Wi-Fi yang sama cukup pindai QR lewat browser.</string>
+    <string name="local_mode_warning">Peringatan keamanan: mode mandiri memakai HTTP/WS lokal tanpa TLS. Gunakan hanya di Wi-Fi rumah tepercaya, jangan di Wi-Fi publik atau tamu.</string>
+    <string name="pair_local_warning">HTTP lokal tanpa TLS — gunakan hanya di Wi-Fi rumah tepercaya.</string>
+    <string name="body_offline_local">Server Wi-Fi lokal tidak aktif. Pastikan ponsel tersambung ke Wi-Fi rumah (bukan data seluler saja), lalu coba sambungkan lagi.</string>
     <string name="start_local_mode">Mulai mode mandiri</string>
     <string name="link_local_online">Wi-Fi lokal siap</string>
     <string name="local_host_label">Mode mandiri (Wi-Fi lokal)</string>

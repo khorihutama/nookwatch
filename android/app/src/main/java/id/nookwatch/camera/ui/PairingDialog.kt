@@ -70,13 +70,16 @@ class PairingDialog(
         meter = findViewById(R.id.meter)
         code = findViewById(R.id.code)
         urlView = findViewById(R.id.pair_url)
+        val localWarning = findViewById<TextView>(R.id.pair_local_warning)
         status = findViewById(R.id.pair_status)
         newCode = findViewById(R.id.new_code)
         if (!localUrl.isNullOrBlank()) {
             urlView.text = localUrl
             urlView.visibility = View.VISIBLE
+            localWarning.visibility = View.VISIBLE
         } else {
             urlView.visibility = View.GONE
+            localWarning.visibility = View.GONE
         }
         findViewById<LensView>(R.id.expired_icon).mode = LensView.Mode.ERROR
         findViewById<Button>(R.id.copy_code).setOnClickListener { copy() }

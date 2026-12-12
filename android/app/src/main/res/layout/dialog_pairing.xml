@@ -118,6 +118,18 @@
                 android:textColor="@color/sage"
                 android:textSize="12.5sp"
                 android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/pair_local_warning"
+                style="@style/Nw.Text.Secondary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:text="@string/pair_local_warning"
+                android:textColor="@color/clay"
+                android:textSize="12sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Expired -->

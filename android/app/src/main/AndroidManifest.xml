@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Outbound only: HTTPS/WSS to the signaling server and WebRTC media. -->
+    <!-- Remote mode: outbound HTTPS/WSS to the signaling server and WebRTC media.
+         Optional standalone LAN mode binds an embedded HTTP/WS server to the active Wi-Fi IPv4 interface only. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

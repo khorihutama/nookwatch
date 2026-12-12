@@ -43,6 +43,7 @@ import id.nookwatch.camera.core.checkSignalingUrl
 import id.nookwatch.camera.core.checkTurnForm
 import id.nookwatch.camera.core.requiresSecureWindow
 import id.nookwatch.camera.host.LocalHub
+import id.nookwatch.camera.host.LocalSqliteStore
 import id.nookwatch.camera.net.ApiClient
 import id.nookwatch.camera.net.SignalingClient
 import id.nookwatch.camera.net.describe
@@ -212,6 +213,7 @@ class MainActivity : Activity() {
 
     private fun bindSetup(v: View) {
         val localMode = v.findViewById<Switch>(R.id.local_mode_switch)
+        val localWarning = v.findViewById<View>(R.id.local_mode_warning)
         val remoteFields = v.findViewById<View>(R.id.remote_fields)
         val enrollFields = v.findViewById<View>(R.id.enroll_fields)
         val server = v.findViewById<EditText>(R.id.server_url)
@@ -225,6 +227,7 @@ class MainActivity : Activity() {
         device.setText(Build.MODEL.take(40))
 
         fun applyMode(local: Boolean) {
+            localWarning.visibility = if (local) View.VISIBLE else View.GONE
             remoteFields.visibility = if (local) View.GONE else View.VISIBLE
             enrollFields.visibility = if (local) View.GONE else View.VISIBLE
             button.setText(if (local) R.string.start_local_mode else R.string.register)
@@ -373,7 +376,13 @@ class MainActivity : Activity() {
                 )
                 kicker.setText(R.string.kicker_offline)
                 title.setText(R.string.title_offline)
-                body.setText(if (s.signaling == SignalingClient.Status.REPLACED) R.string.body_replaced else R.string.body_offline)
+                body.setText(
+                    when {
+                        s.localHost -> R.string.body_offline_local
+                        s.signaling == SignalingClient.Status.REPLACED -> R.string.body_replaced
+                        else -> R.string.body_offline
+                    },
+                )
                 primary.setText(R.string.reconnect)
                 primary.isEnabled = !connecting
                 primary.setOnClickListener { service?.reconnect() }
@@ -512,8 +521,10 @@ class MainActivity : Activity() {
             .setTitle(R.string.unregister_title)
             .setMessage(R.string.unregister_body)
             .setPositiveButton(R.string.unregister_confirm) { _, _ ->
+                val wasLocal = store.session()?.localHost == true
                 stopUnit()
                 store.clearSession()
+                if (wasLocal) deleteDatabase(LocalSqliteStore.DB_NAME)
                 devices = emptyList()
                 show(UnitScreen.SETUP)
             }
