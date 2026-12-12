@@ -1,12 +1,15 @@
 // WebSocket client for the signaling route. The device token goes in the
 // first message, never in the URL, so it cannot land in proxy logs.
 
+export type CameraFacing = "back" | "front";
+
 export interface RoomState {
   camera_online: boolean;
   watching: number;
   limit: number;
   viewers_online: number;
   you_watching: boolean;
+  camera_facing?: CameraFacing;
 }
 
 export interface ServerMessage {
@@ -28,6 +31,7 @@ export type ClientMessage =
   | { type: "ping" }
   | { type: "watch_start" }
   | { type: "watch_stop" }
+  | { type: "camera_switch" }
   | { type: "answer"; sdp: string }
   | { type: "ice_candidate"; candidate: RTCIceCandidateInit }
   | { type: "revoke"; device_id: string }

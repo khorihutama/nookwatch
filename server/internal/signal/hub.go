@@ -75,10 +75,11 @@ func (p *Peer) shutdown(code websocket.StatusCode, reason string) {
 }
 
 type room struct {
-	camera      *Peer
-	viewers     map[string]*Peer
-	watching    map[string]*Peer
-	streamStart time.Time
+	camera       *Peer
+	cameraFacing string
+	viewers      map[string]*Peer
+	watching     map[string]*Peer
+	streamStart  time.Time
 }
 
 // Hub tracks connected peers per room. All routing happens under one mutex;
@@ -135,7 +136,7 @@ func (r *room) empty() bool { return r.camera == nil && len(r.viewers) == 0 }
 
 // broadcast sends each peer of the room its view of the room state.
 func (r *room) broadcast() {
-	st := State{CameraOnline: r.camera != nil, Watching: len(r.watching), Limit: MaxViewers, ViewersOnline: len(r.viewers)}
+	st := State{CameraOnline: r.camera != nil, Watching: len(r.watching), Limit: MaxViewers, ViewersOnline: len(r.viewers), CameraFacing: r.cameraFacing}
 	if r.camera != nil {
 		s := st
 		r.camera.enqueue(Outbound{Type: TypeState, State: &s})
@@ -166,6 +167,7 @@ func (h *Hub) join(ctx context.Context, p *Peer) bool {
 			h.cameraGone(r, old, "camera_replaced", &evs)
 			old.shutdown(CloseReplaced, "replaced by a newer connection")
 		}
+		r.cameraFacing = ""
 		r.camera = p
 		evs = append(evs, event(p, store.EvCameraConnected, p.Device.Name))
 	} else {
@@ -192,6 +194,7 @@ func (h *Hub) leave(p *Peer) {
 		if p.Device.Role == store.RoleCamera {
 			h.cameraGone(r, p, "camera_disconnected", &evs)
 			r.camera = nil
+			r.cameraFacing = ""
 			evs = append(evs, event(p, store.EvCameraDisconnected, p.Device.Name))
 		} else {
 			h.stopWatching(r, p, "viewer_left", &evs)
@@ -310,6 +313,24 @@ func (h *Hub) handle(p *Peer, m Inbound) *Outbound {
 
 	case TypeWatchStop:
 		h.stopWatching(r, p, "viewer_stopped", &evs)
+		r.broadcast()
+		return nil
+
+	case TypeCameraSwitch:
+		if r.camera == nil {
+			e := errMsg(CodeCameraOffline, m.Type, "camera is offline")
+			return &e
+		}
+		if r.watching[p.Device.ID] == nil {
+			e := errMsg(CodeNotWatching, m.Type, "start watching first")
+			return &e
+		}
+		evs = append(evs, event(p, store.EvCameraSwitch, p.Device.Name))
+		r.camera.enqueue(Outbound{Type: TypeCameraSwitch, From: p.Device.ID})
+		return nil
+
+	case TypeCameraFacing:
+		r.cameraFacing = m.Facing
 		r.broadcast()
 		return nil
 

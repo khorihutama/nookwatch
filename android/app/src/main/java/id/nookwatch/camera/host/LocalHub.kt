@@ -242,6 +242,7 @@ class LocalHub(
     private val wsHandshakes = BoundedWindow(WS_HANDSHAKES_PER_MIN, AUDIT_THROTTLE_WINDOW_MS)
     private val auditThrottle = BoundedWindow(1, AUDIT_THROTTLE_WINDOW_MS)
     private var cameraOnline = true
+    private var cameraFacing: String? = null
     private var streamStartedAtMs: Long? = null
 
     init {
@@ -263,6 +264,7 @@ class LocalHub(
         synchronized(lock) {
             if (cameraOnline == online) return
             cameraOnline = online
+            if (!online) cameraFacing = null
             if (!online && watching.isNotEmpty()) {
                 val now = isoNow()
                 watching.forEach { vid ->
@@ -320,10 +322,21 @@ class LocalHub(
         return count
     }
 
-    /** Routes an offer or ICE candidate from RtcEngine to the target authenticated viewer. */
+    /** Routes camera signaling (camera_facing, offer, or ICE candidate) to authenticated viewers. */
     fun sendFromCamera(text: String) {
         val o = runCatching { JSONObject(text) }.getOrNull() ?: return
         val type = o.optString("type")
+        if (type == "camera_facing") {
+            val facing = o.optString("facing")
+            if (!Protocol.isValidFacing(facing)) return
+            val actions = mutableListOf<Action>()
+            synchronized(lock) {
+                cameraFacing = facing
+                broadcastStateLocked(actions)
+            }
+            runActions(actions)
+            return
+        }
         val to = o.optString("to")
         if (to.isEmpty()) return
         val actions = mutableListOf<Action>()
@@ -813,6 +826,22 @@ class LocalHub(
                     sendWsErrorLocked(conn.socket, "not_found", type, "Device not found.", actions)
                 }
             }
+            "camera_switch" -> {
+                if (keys != setOf("type")) {
+                    sendWsErrorLocked(conn.socket, "bad_message", type, "Unknown field.", actions)
+                    return
+                }
+                if (!cameraOnline) {
+                    sendWsErrorLocked(conn.socket, "camera_offline", type, "Camera is offline.", actions)
+                    return
+                }
+                if (viewer.id !in watching) {
+                    sendWsErrorLocked(conn.socket, "not_watching", type, "Start watching first.", actions)
+                    return
+                }
+                auditLocked(now, viewer.id, "camera_switch", viewer.name, conn.ip, conn.ua)
+                actions += Action.ToCamera(ServerMessage.CameraSwitch(viewer.id))
+            }
             "revoke_all" -> {
                 if (keys != setOf("type")) {
                     sendWsErrorLocked(conn.socket, "bad_request", type, "Invalid field.", actions)
@@ -942,6 +971,7 @@ class LocalHub(
                 .put("limit", Protocol.MAX_VIEWERS)
                 .put("viewers_online", onlineCount)
                 .put("you_watching", watching.contains(vid))
+            cameraFacing?.let { state.put("camera_facing", it) }
             actions += Action.Send(conn.socket, JSONObject().put("type", "state").put("state", state).toString())
         }
     }

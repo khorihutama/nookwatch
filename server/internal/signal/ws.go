@@ -147,7 +147,7 @@ func (h *Hub) authenticate(ctx context.Context, conn *websocket.Conn, ip, ua str
 		return fail(CloseUnauthorized, "authentication timeout", "websocket tanpa auth")
 	}
 	m, err := Decode(data)
-	if typ != websocket.MessageText || err != nil || m.Type != TypeAuth || m.Token == "" || m.To != "" || m.SDP != "" || m.Candidate != nil || m.DeviceID != "" {
+	if typ != websocket.MessageText || err != nil || m.Type != TypeAuth || m.Token == "" || m.To != "" || m.SDP != "" || m.Candidate != nil || m.DeviceID != "" || m.Facing != "" {
 		return fail(CloseProtocol, "first message must be auth", "pesan pertama bukan auth")
 	}
 	dev, err := h.store.Authenticate(actx, m.Token)

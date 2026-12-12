@@ -47,8 +47,8 @@ android {
         applicationId = "id.nookwatch.camera"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
         ndk {
             // Old phones are 32- or 64-bit ARM; x86_64 is for the emulator.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

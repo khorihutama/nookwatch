@@ -83,6 +83,10 @@
     <string name="body_permission">Permissions are used only while a paired viewer is watching. Without them, the unit cannot enter standby.</string>
     <string name="grant_permission">Grant permissions</string>
 
+    <string name="switch_to_front_camera">Switch to front camera</string>
+    <string name="switch_to_back_camera">Switch to back camera</string>
+    <string name="fact_lens_back">Back camera</string>
+    <string name="fact_lens_front">Front camera</string>
     <string name="fact_media">DTLS-SRTP</string>
     <string name="fact_path_checking">Checking path</string>
     <string name="path_p2p_local">Local P2P</string>

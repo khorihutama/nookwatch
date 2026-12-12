@@ -29,7 +29,7 @@ function useSignaling(session: Session | null) {
     const offStatus = client.onStatus(setLink);
     const offMsg = client.onMessage((m) => {
       if (m.type === "state" && m.state) setRoom(m.state);
-      if (m.type === "camera_offline") setRoom((r) => (r ? { ...r, camera_online: false, watching: 0, you_watching: false } : r));
+      if (m.type === "camera_offline") setRoom((r) => (r ? { ...r, camera_online: false, watching: 0, you_watching: false, camera_facing: undefined } : r));
     });
     client.connect();
     return () => {

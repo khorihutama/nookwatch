@@ -173,6 +173,8 @@ The client IP is the TCP peer address, or the first value of
 | `ice_candidate` | ✓ | ✓ | `to` for the camera, `candidate` (`RTCIceCandidateInit`) |
 | `revoke` | ✓ | ✓ | `device_id` (a viewer of the room) |
 | `revoke_all` | ✓ | ✓ | |
+| `camera_switch` | — | ✓ | |
+| `camera_facing` | ✓ | — | `facing` (`"back"` or `"front"`) |
 
 Every message is checked for role, field shape, room, session state and
 target. SDP is at most 32 KB and starts with `v=0`; a candidate is at most
@@ -186,10 +188,11 @@ refused with `forbidden`.
 | --- | --- | --- |
 | `auth_ok` | sender | `device` |
 | `pong` | sender | |
-| `state` | everyone in the room | `state`: `camera_online`, `watching`, `limit`, `viewers_online`, `you_watching` |
+| `state` | everyone in the room | `state`: `camera_online`, `watching`, `limit`, `viewers_online`, `you_watching`, optional `camera_facing` |
 | `stream_start` | camera | `viewer_id`, `viewer_name`, `first` |
 | `stream_stop` | camera | `viewer_id`, `reason`, `last` |
 | `offer` / `answer` / `ice_candidate` | peer | `from`, `sdp` or `candidate` |
+| `camera_switch` | camera | `from` (watching viewer id) |
 | `camera_offline` | viewers | |
 | `session_revoked` | revoked viewer | `by` (name of the device that revoked it) |
 | `error` | sender | `code`, `request_type`, `message` |
@@ -262,6 +265,7 @@ stored.
 | `viewer_connected` / `viewer_disconnected` | viewer socket opens or closes |
 | `stream_started` | the first viewer starts watching (camera turns on) |
 | `watch_started` / `watch_stopped` | a viewer starts or stops watching |
+| `camera_switch` | a watching viewer asks the camera to switch front/back lens |
 | `stream_stopped` | the last viewer stops (camera turns off), with duration |
 | `viewer_limit_reached` | a third viewer is refused |
 | `session_revoked` | a viewer is revoked, with who revoked it |

@@ -4,7 +4,22 @@ import { deviceStatus, shortTime } from "../lib/format";
 import { useI18n } from "../lib/i18nContext";
 import { pathLabel, PATH_TONE } from "../lib/icePath";
 import type { LinkStatus, RoomState, SignalingClient } from "../lib/signaling";
-import type { NetworkSettings, Session } from "../lib/storage";
+import type { KV, NetworkSettings, Session } from "../lib/storage";
+import {
+  CAMERA_SWITCH_COOLDOWN_MS,
+  computeRotatedVideoStyle,
+  enterFullscreen,
+  exitFullscreen,
+  isFullscreenElement,
+  loadRotation,
+  nextRotation,
+  saveRotation,
+  shouldExitFullscreenOnKey,
+  type FullscreenDocument,
+  type FullscreenMode,
+  type FullscreenTarget,
+  type VideoRotation,
+} from "../lib/videoControls";
 import { describeNotice, INITIAL, ViewerSession, type ViewerSnapshot } from "../lib/viewer";
 import { useWakeLock } from "../lib/wakeLock";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -20,6 +35,8 @@ interface Props {
   onLeaveRevoked: (thenSettings: boolean) => void;
   onGoSettings: () => void;
   toast: (msg: string) => void;
+  kv?: KV | null;
+  initialSnap?: ViewerSnapshot;
 }
 
 type Confirm = { kind: "one"; device: DeviceView } | { kind: "all" } | null;
@@ -33,13 +50,32 @@ function useClock(lang: "en" | "id"): string {
   return shortTime(now.toISOString(), now, lang);
 }
 
-export function ViewerPanel({ session, client, api, network, link, room, onLeaveRevoked, onGoSettings, toast }: Props) {
+export function ViewerPanel({
+  session,
+  client,
+  api,
+  network,
+  link,
+  room,
+  onLeaveRevoked,
+  onGoSettings,
+  toast,
+  kv = typeof localStorage !== "undefined" ? localStorage : null,
+  initialSnap = INITIAL,
+}: Props) {
   const { lang, t } = useI18n();
+  const screenRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const viewer = useRef<ViewerSession | null>(null);
   const networkRef = useRef(network);
   networkRef.current = network;
-  const [snap, setSnap] = useState<ViewerSnapshot>(INITIAL);
+  const switchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [snap, setSnap] = useState<ViewerSnapshot>(initialSnap);
+  const [rotation, setRotation] = useState<VideoRotation>(() => loadRotation(kv));
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [fsMode, setFsMode] = useState<FullscreenMode>("none");
+  const [switchingCamera, setSwitchingCamera] = useState(false);
   const [devices, setDevices] = useState<DeviceView[]>([]);
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [listErrObj, setListErrObj] = useState<unknown>(null);
@@ -79,8 +115,134 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
   const revoked = snap.phase === "revoked" || link === "revoked" || link === "unauthorized";
   const phase = revoked ? "revoked" : snap.phase;
   const live = phase === "live";
+  const isFullscreen = fsMode !== "none";
   const listError = listErrObj ? describeError(listErrObj, lang) : null;
   const noticeText = describeNotice(snap.notice, lang) ?? snap.message;
+
+  const measureStage = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+  }, []);
+
+  useEffect(() => {
+    if (!live) return;
+    measureStage();
+    const el = stageRef.current;
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => measureStage());
+      ro.observe(el);
+    }
+    const onResize = () => measureStage();
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, [live, fsMode, rotation, measureStage]);
+
+  useEffect(() => {
+    const doc = typeof document !== "undefined" ? (document as unknown as FullscreenDocument) : null;
+    const onFsChange = () => {
+      const active = isFullscreenElement(screenRef.current, doc);
+      setFsMode((prev) => {
+        if (active) return "native";
+        return prev === "native" ? "none" : prev;
+      });
+      measureStage();
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+    };
+  }, [measureStage]);
+
+  useEffect(() => {
+    if (fsMode !== "css") return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (shouldExitFullscreenOnKey(fsMode, ev.key)) {
+        setFsMode("none");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [fsMode]);
+
+  useEffect(() => {
+    if (live) return;
+    clearTimeout(switchTimerRef.current);
+    setSwitchingCamera(false);
+    if (fsMode !== "none") {
+      const doc = typeof document !== "undefined" ? (document as unknown as FullscreenDocument) : null;
+      void exitFullscreen(fsMode, doc).then(setFsMode);
+    }
+  }, [live, fsMode]);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(switchTimerRef.current);
+      const doc = typeof document !== "undefined" ? (document as unknown as FullscreenDocument) : null;
+      if (isFullscreenElement(screenRef.current, doc)) {
+        void exitFullscreen("native", doc);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    clearTimeout(switchTimerRef.current);
+    setSwitchingCamera(false);
+  }, [room?.camera_facing]);
+
+  function handleRotate() {
+    setRotation((prev) => {
+      const next = nextRotation(prev);
+      saveRotation(kv, next);
+      return next;
+    });
+  }
+
+  function handleSwitchCamera() {
+    if (switchingCamera) return;
+    if (!viewer.current?.switchCamera()) return;
+    setSwitchingCamera(true);
+    clearTimeout(switchTimerRef.current);
+    switchTimerRef.current = setTimeout(() => setSwitchingCamera(false), CAMERA_SWITCH_COOLDOWN_MS);
+  }
+
+  async function handleToggleFullscreen() {
+    const doc = typeof document !== "undefined" ? (document as unknown as FullscreenDocument) : null;
+    if (fsMode !== "none") {
+      const next = await exitFullscreen(fsMode, doc);
+      setFsMode(next);
+      return;
+    }
+    const target = screenRef.current as unknown as FullscreenTarget | null;
+    const next = await enterFullscreen(target, doc);
+    setFsMode(next);
+  }
+
+  const videoStyle = computeRotatedVideoStyle(rotation, stageSize);
+  const rotateLabel = rotation === 0 ? t("btnRotate") : t("btnRotateDeg", { deg: rotation });
+  const switchCameraLabel = switchingCamera
+    ? t("btnSwitchCameraBusy")
+    : room?.camera_facing === "back"
+      ? t("btnSwitchCameraBack")
+      : room?.camera_facing === "front"
+        ? t("btnSwitchCameraFront")
+        : t("btnSwitchCamera");
 
   async function doRevoke(c: NonNullable<Confirm>) {
     try {
@@ -167,7 +329,7 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
 
       <div className="viewer-layout">
         <div className="viewer-main">
-          <div className="screen">
+          <div ref={screenRef} className={`screen${fsMode === "css" ? " screen--css-fullscreen" : ""}`} data-fullscreen={fsMode}>
             <div className="screen__top">
               <span className={`badge ${badge.tone}`} data-testid="path-badge">
                 <span className="dot" aria-hidden="true" />
@@ -179,8 +341,17 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
               </span>
             </div>
 
-            <div className="screen__body">
-              <video ref={video} className="screen__video" playsInline hidden={!live} data-testid="live-video" aria-label={t("viewerVideoAria", { room: session.roomName })} />
+            <div ref={stageRef} className="screen__body">
+              <video
+                ref={video}
+                className="screen__video"
+                style={videoStyle}
+                playsInline
+                hidden={!live}
+                data-testid="live-video"
+                data-rotation={rotation}
+                aria-label={t("viewerVideoAria", { room: session.roomName })}
+              />
 
               {phase === "standby" && (
                 <div className="screen__standby">
@@ -244,15 +415,51 @@ export function ViewerPanel({ session, client, api, network, link, room, onLeave
 
             {live && (
               <div className="screen__controls">
-                <button type="button" className="control" aria-pressed={snap.muted} onClick={() => viewer.current?.setMuted(!snap.muted)}>
-                  <Icon name={snap.muted ? "mute" : "sound"} />
-                  <span>{snap.muted ? (snap.audioBlocked ? t("btnTapUnmute") : t("btnUnmute")) : t("btnMute")}</span>
-                </button>
-                <span className="mono control__spec">{snap.spec ?? t("specMeasuring")}</span>
-                <button type="button" className="control control--stop" onClick={() => viewer.current?.stop()}>
-                  <Icon name="stop" />
-                  <span>{t("btnStopWatching")}</span>
-                </button>
+                <div className="screen__controls-group">
+                  <button type="button" className="control" aria-pressed={snap.muted} onClick={() => viewer.current?.setMuted(!snap.muted)}>
+                    <Icon name={snap.muted ? "mute" : "sound"} />
+                    <span>{snap.muted ? (snap.audioBlocked ? t("btnTapUnmute") : t("btnUnmute")) : t("btnMute")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="control"
+                    data-testid="btn-rotate"
+                    aria-label={t("btnRotateAria", { deg: rotation })}
+                    onClick={handleRotate}
+                  >
+                    <Icon name="rotate" />
+                    <span>{rotateLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="control"
+                    data-testid="btn-switch-camera"
+                    disabled={switchingCamera}
+                    aria-label={t("btnSwitchCameraAria")}
+                    onClick={handleSwitchCamera}
+                  >
+                    <Icon name="flip" />
+                    <span>{switchCameraLabel}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="control"
+                    data-testid="btn-fullscreen"
+                    aria-pressed={isFullscreen}
+                    aria-label={isFullscreen ? t("btnExitFullscreenAria") : t("btnFullscreenAria")}
+                    onClick={() => void handleToggleFullscreen()}
+                  >
+                    <Icon name={isFullscreen ? "compress" : "expand"} />
+                    <span>{isFullscreen ? t("btnExitFullscreen") : t("btnFullscreen")}</span>
+                  </button>
+                </div>
+                <div className="screen__controls-tail">
+                  <span className="mono control__spec">{snap.spec ?? t("specMeasuring")}</span>
+                  <button type="button" className="control control--stop" onClick={() => viewer.current?.stop()}>
+                    <Icon name="stop" />
+                    <span>{t("btnStopWatching")}</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>

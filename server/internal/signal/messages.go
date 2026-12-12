@@ -27,8 +27,16 @@ const (
 	TypeOffer      = "offer"
 	TypeAnswer     = "answer"
 	TypeICE        = "ice_candidate"
-	TypeRevoke     = "revoke"
-	TypeRevokeAll  = "revoke_all"
+	TypeRevoke       = "revoke"
+	TypeRevokeAll    = "revoke_all"
+	TypeCameraSwitch = "camera_switch"
+	TypeCameraFacing = "camera_facing"
+)
+
+// Valid values for camera_facing.
+const (
+	FacingBack  = "back"
+	FacingFront = "front"
 )
 
 // Outbound-only message types. A client that sends one is refused.
@@ -75,6 +83,7 @@ type Inbound struct {
 	SDP       string     `json:"sdp,omitempty"`
 	Candidate *Candidate `json:"candidate,omitempty"`
 	DeviceID  string     `json:"device_id,omitempty"`
+	Facing    string     `json:"facing,omitempty"`
 }
 
 // State tells peers whether the camera is up and how many viewers watch.
@@ -83,7 +92,8 @@ type State struct {
 	Watching      int  `json:"watching"`
 	Limit         int  `json:"limit"`
 	ViewersOnline int  `json:"viewers_online"`
-	YouWatching   bool `json:"you_watching"`
+	YouWatching   bool   `json:"you_watching"`
+	CameraFacing  string `json:"camera_facing,omitempty"`
 }
 
 // DeviceInfo identifies the authenticated device in auth_ok.
@@ -137,7 +147,7 @@ func Decode(data []byte) (Inbound, error) {
 	if dec.More() {
 		return Inbound{}, errBad
 	}
-	if m.Type == "" || len(m.Type) > 32 || len(m.To) > maxField || len(m.DeviceID) > maxField {
+	if m.Type == "" || len(m.Type) > 32 || len(m.To) > maxField || len(m.DeviceID) > maxField || len(m.Facing) > 16 {
 		return Inbound{}, errBad
 	}
 	return m, nil
@@ -145,8 +155,8 @@ func Decode(data []byte) (Inbound, error) {
 
 // permitted lists, per role, the message types a client may send after auth.
 var permitted = map[store.Role]map[string]bool{
-	store.RoleCamera: {TypePing: true, TypeOffer: true, TypeICE: true, TypeRevoke: true, TypeRevokeAll: true},
-	store.RoleViewer: {TypePing: true, TypeWatchStart: true, TypeWatchStop: true, TypeAnswer: true, TypeICE: true, TypeRevoke: true, TypeRevokeAll: true},
+	store.RoleCamera: {TypePing: true, TypeOffer: true, TypeICE: true, TypeRevoke: true, TypeRevokeAll: true, TypeCameraFacing: true},
+	store.RoleViewer: {TypePing: true, TypeWatchStart: true, TypeWatchStop: true, TypeAnswer: true, TypeICE: true, TypeRevoke: true, TypeRevokeAll: true, TypeCameraSwitch: true},
 }
 
 // Authorize decides whether role may send msgType. Server-only types and
@@ -162,12 +172,12 @@ func validate(m Inbound) error {
 	}
 	switch m.Type {
 	case TypeOffer, TypeAnswer:
-		if m.Candidate != nil || m.DeviceID != "" || len(m.SDP) > maxSDP || !strings.HasPrefix(m.SDP, "v=0") {
+		if m.Candidate != nil || m.DeviceID != "" || m.Facing != "" || len(m.SDP) > maxSDP || !strings.HasPrefix(m.SDP, "v=0") {
 			return errBad
 		}
 	case TypeICE:
 		c := m.Candidate
-		if c == nil || m.SDP != "" || m.DeviceID != "" || len(c.Candidate) > maxCandidate {
+		if c == nil || m.SDP != "" || m.DeviceID != "" || m.Facing != "" || len(c.Candidate) > maxCandidate {
 			return errBad
 		}
 		if c.Candidate != "" && !strings.HasPrefix(c.Candidate, "candidate:") {
@@ -178,11 +188,15 @@ func validate(m Inbound) error {
 			return errBad
 		}
 	case TypeRevoke:
-		if m.DeviceID == "" || m.To != "" || m.SDP != "" || m.Candidate != nil {
+		if m.DeviceID == "" || m.To != "" || m.SDP != "" || m.Candidate != nil || m.Facing != "" {
+			return errBad
+		}
+	case TypeCameraFacing:
+		if (m.Facing != FacingBack && m.Facing != FacingFront) || m.To != "" || m.SDP != "" || m.Candidate != nil || m.DeviceID != "" {
 			return errBad
 		}
 	default:
-		if m.To != "" || m.SDP != "" || m.Candidate != nil || m.DeviceID != "" {
+		if m.To != "" || m.SDP != "" || m.Candidate != nil || m.DeviceID != "" || m.Facing != "" {
 			return errBad
 		}
 	}

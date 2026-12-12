@@ -1,5 +1,6 @@
 package id.nookwatch.camera.host
 
+import id.nookwatch.camera.core.Messages
 import id.nookwatch.camera.core.Protocol
 import id.nookwatch.camera.core.ServerMessage
 import org.json.JSONObject
@@ -280,5 +281,52 @@ class LocalHubTest {
         assertEquals(200, revRes.status)
         assertTrue(s1.sent.any { JSONObject(it).optString("type") == "session_revoked" })
         assertEquals(Protocol.CLOSE_REVOKED, s1.closeCode)
+    }
+
+    @Test
+    fun cameraSwitchAndFacingFlowInLocalHub() {
+        val (hub, db, camMsgs) = newHub()
+        val p = hub.openPairing()
+        val tok = JSONObject(
+            hub.handleRest("POST", "/api/v1/pairings/redeem", emptyMap(), null, """{"code":"${p.code}","device_name":"Viewer A"}""", "192.0.2.70", "ua").body,
+        ).getString("token")
+
+        val sock = FakeSocket()
+        hub.onWsOpen("c1", sock, "192.0.2.70", "ua")
+        hub.onWsText("c1", """{"type":"auth","token":"$tok"}""")
+
+        // Not watching -> not_watching error.
+        hub.onWsText("c1", """{"type":"camera_switch"}""")
+        assertEquals("not_watching", JSONObject(sock.sent.last()).optString("code"))
+        assertFalse(camMsgs.any { it is ServerMessage.CameraSwitch })
+
+        // Unknown field -> bad_message error.
+        hub.onWsText("c1", """{"type":"camera_switch","extra":1}""")
+        assertEquals("bad_message", JSONObject(sock.sent.last()).optString("code"))
+
+        // Camera reports back facing -> viewer receives state with camera_facing=back.
+        hub.sendFromCamera(Messages.cameraFacing(Protocol.FACING_BACK))
+        val stateBack = JSONObject(sock.sent.last()).getJSONObject("state")
+        assertEquals("back", stateBack.optString("camera_facing"))
+
+        // Viewer starts watching -> camera_switch forwarded to camera + audited.
+        hub.onWsText("c1", """{"type":"watch_start"}""")
+        val vId = (camMsgs.last() as ServerMessage.StreamStart).viewerId
+        hub.onWsText("c1", """{"type":"camera_switch"}""")
+        val sw = camMsgs.last() as ServerMessage.CameraSwitch
+        assertEquals(vId, sw.from)
+        assertTrue(db.recentAudit(50).any { it.event == "camera_switch" && it.detail == "Viewer A" })
+
+        // Camera confirms switch to front -> broadcast state updated.
+        hub.sendFromCamera(Messages.cameraFacing(Protocol.FACING_FRONT))
+        val stateFront = JSONObject(sock.sent.last()).getJSONObject("state")
+        assertEquals("front", stateFront.optString("camera_facing"))
+
+        // Camera offline -> camera_facing cleared and camera_switch refused with camera_offline.
+        hub.setCameraOnline(false)
+        val stateOff = JSONObject(sock.sent.last()).getJSONObject("state")
+        assertFalse(stateOff.has("camera_facing"))
+        hub.onWsText("c1", """{"type":"camera_switch"}""")
+        assertEquals("camera_offline", JSONObject(sock.sent.last()).optString("code"))
     }
 }

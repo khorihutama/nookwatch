@@ -160,6 +160,12 @@ export class ViewerSession {
     this.set({ muted, audioBlocked: muted ? false : this.snap.audioBlocked });
   }
 
+  /** Asks the active camera unit to flip between back and front lenses. */
+  switchCamera(): boolean {
+    if (this.snap.phase !== "live") return false;
+    return this.sig.send({ type: "camera_switch" });
+  }
+
   dispose() {
     this.teardown();
     this.unsub.forEach((u) => u());

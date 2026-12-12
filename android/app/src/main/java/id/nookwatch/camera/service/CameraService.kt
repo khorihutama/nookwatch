@@ -25,6 +25,7 @@ import id.nookwatch.camera.core.CameraSession
 import id.nookwatch.camera.core.DeviceView
 import id.nookwatch.camera.core.IcePlan
 import id.nookwatch.camera.core.IceServerSpec
+import id.nookwatch.camera.core.Messages
 import id.nookwatch.camera.core.Pairing
 import id.nookwatch.camera.core.Profile
 import id.nookwatch.camera.core.Protocol
@@ -62,6 +63,8 @@ data class UnitState(
     val tempC: Double? = null,
     val localHost: Boolean = false,
     val localUrl: String? = null,
+    val cameraFacing: String = Protocol.FACING_BACK,
+    val canSwitchCamera: Boolean = false,
 ) {
     val tokenDead: Boolean
         get() = !localHost && (signaling == SignalingClient.Status.UNAUTHORIZED || signaling == SignalingClient.Status.REVOKED)
@@ -140,7 +143,7 @@ class CameraService : Service() {
         core = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nw-core") }
         thermal.reconfigure(store.thermal())
         rtc = RtcEngine(this, core, rtcSink)
-        state = UnitState(roomName = s.roomName, localHost = s.localHost)
+        state = UnitState(roomName = s.roomName, localHost = s.localHost, cameraFacing = rtc.facing, canSwitchCamera = rtc.canSwitchCamera)
         createChannel()
         goForeground()
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -206,6 +209,7 @@ class CameraService : Service() {
             localBindIp = lanIp
             state = state.copy(localUrl = "http://$lanIp:$port")
             hub.setCameraOnline(true)
+            sendCameraFacing(rtc.facing)
             dispatch(Event.SignalingUp)
         } catch (e: Exception) {
             Log.w(TAG, "local host failed: ${e.javaClass.simpleName}")
@@ -301,12 +305,15 @@ class CameraService : Service() {
             if (srv != null && srv.port > 0 && currentIp != null && currentIp == localBindIp) {
                 state = state.copy(localUrl = "http://$currentIp:${srv.port}")
                 hub.setCameraOnline(true)
+                sendCameraFacing(rtc.facing)
                 dispatch(Event.SignalingUp)
             } else {
                 bindAndStartLocalServerLocked(hub)
             }
         }
     }
+
+    fun switchCamera() = core.execute { performCameraSwitch() }
 
     fun reloadThermal() = core.execute {
         thermal.reconfigure(store.thermal())
@@ -356,6 +363,7 @@ class CameraService : Service() {
                     sig.connect()
                 } else {
                     localHub?.setCameraOnline(true)
+                    sendCameraFacing(rtc.facing)
                     dispatch(Event.SignalingUp)
                 }
             }
@@ -381,8 +389,25 @@ class CameraService : Service() {
             core.execute { dispatch(Event.CaptureFailed("camera_error")) }
             return
         }
+        state = state.copy(cameraFacing = rtc.facing)
+        sendCameraFacing(rtc.facing)
         pathPoll?.cancel(false)
         pathPoll = core.scheduleWithFixedDelay({ rtc.pollPaths() }, 3, 5, TimeUnit.SECONDS)
+    }
+
+    private fun sendCameraFacing(facing: String) {
+        if (!Protocol.isValidFacing(facing)) return
+        val msg = Messages.cameraFacing(facing)
+        val hub = localHub
+        if (hub != null) hub.sendFromCamera(msg) else signaling?.send(msg)
+    }
+
+    private fun performCameraSwitch() {
+        rtc.switchCamera { newFacing, _ ->
+            state = state.copy(cameraFacing = newFacing)
+            sendCameraFacing(newFacing)
+            publish()
+        }
     }
 
     private fun handleCameraMessage(message: ServerMessage) {
@@ -391,6 +416,7 @@ class CameraService : Service() {
             is ServerMessage.StreamStop -> dispatch(Event.StreamStop(message.viewerId, message.last))
             is ServerMessage.Answer -> rtc.onAnswer(message.from, message.sdp)
             is ServerMessage.Ice -> rtc.onRemoteCandidate(message.from, message.candidate)
+            is ServerMessage.CameraSwitch -> performCameraSwitch()
             is ServerMessage.Error -> Log.i(TAG, "server error ${message.code} for ${message.requestType}")
             else -> Unit
         }
@@ -415,7 +441,10 @@ class CameraService : Service() {
     private val signalingListener = object : SignalingClient.Listener {
         override fun onStatus(status: SignalingClient.Status) {
             when (status) {
-                SignalingClient.Status.ONLINE -> dispatch(Event.SignalingUp)
+                SignalingClient.Status.ONLINE -> {
+                    dispatch(Event.SignalingUp)
+                    sendCameraFacing(rtc.facing)
+                }
                 SignalingClient.Status.CONNECTING -> dispatch(Event.Connecting)
                 else -> dispatch(Event.SignalingDown(status.name))
             }

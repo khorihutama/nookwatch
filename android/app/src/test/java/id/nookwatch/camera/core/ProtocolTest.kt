@@ -27,6 +27,20 @@ class ProtocolTest {
     }
 
     @Test
+    fun cameraFacingShapeAndValidation() {
+        val back = JSONObject(Messages.cameraFacing(Protocol.FACING_BACK))
+        assertEquals(setOf("type", "facing"), back.keyNames())
+        assertEquals("camera_facing", back.getString("type"))
+        assertEquals("back", back.getString("facing"))
+
+        val front = JSONObject(Messages.cameraFacing(Protocol.FACING_FRONT))
+        assertEquals("front", front.getString("facing"))
+
+        val bad = runCatching { Messages.cameraFacing("side") }.exceptionOrNull()
+        assertTrue(bad is IllegalArgumentException)
+    }
+
+    @Test
     fun offerShape() {
         val m = JSONObject(Messages.offer("dev_v1", "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\n"))
         assertEquals(setOf("type", "to", "sdp"), m.keyNames())
@@ -58,8 +72,20 @@ class ProtocolTest {
             Messages.parse("""{"type":"auth_ok","device":{"id":"dev_c","role":"camera","name":"HP kamera","room_id":"room_1"}}"""),
         )
         assertEquals(
-            ServerMessage.State(true, 1, 2, 2),
+            ServerMessage.State(true, 1, 2, 2, null),
             Messages.parse("""{"type":"state","state":{"camera_online":true,"watching":1,"limit":2,"viewers_online":2}}"""),
+        )
+        assertEquals(
+            ServerMessage.State(true, 1, 2, 2, "front"),
+            Messages.parse("""{"type":"state","state":{"camera_online":true,"watching":1,"limit":2,"viewers_online":2,"camera_facing":"front"}}"""),
+        )
+        assertEquals(
+            ServerMessage.State(true, 1, 2, 2, null),
+            Messages.parse("""{"type":"state","state":{"camera_online":true,"watching":1,"limit":2,"viewers_online":2,"camera_facing":"invalid"}}"""),
+        )
+        assertEquals(
+            ServerMessage.CameraSwitch("dev_v1"),
+            Messages.parse("""{"type":"camera_switch","from":"dev_v1"}"""),
         )
         assertEquals(
             ServerMessage.StreamStart("dev_v1", "iPhone Ibu", true),
@@ -103,6 +129,8 @@ class ProtocolTest {
             """{"type":"answer","sdp":"v=0"}""",
             """{"type":"ice_candidate","from":"dev_v1"}""",
             """{"type":"auth_ok"}""",
+            """{"type":"camera_switch"}""",
+            """{"type":"camera_switch","from":""}""",
         ).forEach { assertNull(it, Messages.parse(it)) }
     }
 

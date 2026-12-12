@@ -25,6 +25,12 @@ object Protocol {
 
     // stream_stop reasons.
     const val REASON_REVOKED = "viewer_revoked"
+
+    // camera_facing values.
+    const val FACING_BACK = "back"
+    const val FACING_FRONT = "front"
+
+    fun isValidFacing(facing: String): Boolean = facing == FACING_BACK || facing == FACING_FRONT
 }
 
 /** One ICE server entry, as in RTCIceServer. */
@@ -37,7 +43,8 @@ data class IceServerSpec(val urls: List<String>, val username: String? = null, v
 /** Messages the server sends to the camera. */
 sealed interface ServerMessage {
     data class AuthOk(val deviceId: String, val role: String, val name: String, val roomId: String) : ServerMessage
-    data class State(val cameraOnline: Boolean, val watching: Int, val limit: Int, val viewersOnline: Int) : ServerMessage
+    data class State(val cameraOnline: Boolean, val watching: Int, val limit: Int, val viewersOnline: Int, val cameraFacing: String? = null) : ServerMessage
+    data class CameraSwitch(val from: String) : ServerMessage
     data class StreamStart(val viewerId: String, val viewerName: String, val first: Boolean) : ServerMessage
     data class StreamStop(val viewerId: String, val reason: String, val last: Boolean) : ServerMessage
     data class Answer(val from: String, val sdp: String) : ServerMessage
@@ -54,6 +61,11 @@ object Messages {
     fun auth(token: String): String = JSONObject().put("type", "auth").put("token", token).toString()
 
     fun ping(): String = JSONObject().put("type", "ping").toString()
+
+    fun cameraFacing(facing: String): String {
+        require(Protocol.isValidFacing(facing)) { "Invalid camera facing: $facing" }
+        return JSONObject().put("type", "camera_facing").put("facing", facing).toString()
+    }
 
     fun offer(to: String, sdp: String): String =
         JSONObject().put("type", "offer").put("to", to).put("sdp", sdp).toString()
@@ -79,12 +91,17 @@ object Messages {
                 ServerMessage.AuthOk(it.optString("id"), it.optString("role"), it.optString("name"), it.optString("room_id"))
             }
             "state" -> o.optJSONObject("state")?.let {
+                val facing = it.optString("camera_facing").takeIf { f -> Protocol.isValidFacing(f) }
                 ServerMessage.State(
                     it.optBoolean("camera_online"),
                     it.optInt("watching"),
                     it.optInt("limit", Protocol.MAX_VIEWERS),
                     it.optInt("viewers_online"),
+                    facing,
                 )
+            }
+            "camera_switch" -> o.optString("from").takeIf { it.isNotEmpty() }?.let {
+                ServerMessage.CameraSwitch(it)
             }
             "stream_start" -> o.optString("viewer_id").takeIf { it.isNotEmpty() }?.let {
                 ServerMessage.StreamStart(it, o.optString("viewer_name"), o.optBoolean("first"))

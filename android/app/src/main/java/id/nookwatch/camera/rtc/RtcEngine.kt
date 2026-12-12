@@ -5,6 +5,7 @@ import id.nookwatch.camera.core.Candidate
 import id.nookwatch.camera.core.IceServerSpec
 import id.nookwatch.camera.core.Messages
 import id.nookwatch.camera.core.Profile
+import id.nookwatch.camera.core.Protocol
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
@@ -74,6 +75,19 @@ class RtcEngine(
     private var session: Session? = null
     private val peers = HashMap<String, Peer>()
     private var maxBitrateBps = BITRATE_NORMAL
+    private var preferredFacing: String = detectInitialFacing()
+    private var switching = false
+
+    @Volatile
+    var facing: String = preferredFacing
+        private set
+
+    val canSwitchCamera: Boolean
+        get() = runCatching {
+            val enumerator = Camera2Enumerator(app)
+            val names = enumerator.deviceNames
+            names.any { enumerator.isBackFacing(it) } && names.any { enumerator.isFrontFacing(it) }
+        }.getOrDefault(false)
 
     val capturing: Boolean get() = session != null
     val peerCount: Int get() = peers.size
@@ -82,16 +96,37 @@ class RtcEngine(
         initOnce(app)
     }
 
+    private fun detectInitialFacing(): String = runCatching {
+        val enumerator = Camera2Enumerator(app)
+        val names = enumerator.deviceNames
+        when {
+            names.any { enumerator.isBackFacing(it) } -> Protocol.FACING_BACK
+            names.any { enumerator.isFrontFacing(it) } -> Protocol.FACING_FRONT
+            else -> Protocol.FACING_BACK
+        }
+    }.getOrDefault(Protocol.FACING_BACK)
+
     /** Opens the camera and microphone. Called only when the first viewer starts watching. */
     fun startCapture(profile: Profile, ice: List<IceServerSpec>) {
         if (session != null) return
         val enumerator = Camera2Enumerator(app)
         val names = enumerator.deviceNames
-        val name = names.firstOrNull { enumerator.isBackFacing(it) } ?: names.firstOrNull()
+        val name = if (preferredFacing == Protocol.FACING_FRONT) {
+            names.firstOrNull { enumerator.isFrontFacing(it) }
+                ?: names.firstOrNull { enumerator.isBackFacing(it) }
+                ?: names.firstOrNull()
+        } else {
+            names.firstOrNull { enumerator.isBackFacing(it) }
+                ?: names.firstOrNull { enumerator.isFrontFacing(it) }
+                ?: names.firstOrNull()
+        }
         if (name == null) {
             sink.captureFailed("no_camera")
             return
         }
+        val actualFacing = if (enumerator.isFrontFacing(name)) Protocol.FACING_FRONT else Protocol.FACING_BACK
+        facing = actualFacing
+        preferredFacing = actualFacing
         val egl = EglBase.create()
         val adm = JavaAudioDeviceModule.builder(app)
             .setUseHardwareAcousticEchoCanceler(false)
@@ -121,8 +156,62 @@ class RtcEngine(
         session = Session(egl, adm, factory, textures, capturer, videoSource, video, audioSource, audio, ice.map(::toIceServer))
     }
 
+    /**
+     * Switches between front and back camera lenses. Safe on single-camera
+     * devices and while in standby (sets the preferred lens for the next stream).
+     * Runs on [executor] and invokes [onDone] on [executor].
+     */
+    fun switchCamera(onDone: (facing: String, switched: Boolean) -> Unit) {
+        val enumerator = runCatching { Camera2Enumerator(app) }.getOrNull()
+        if (enumerator == null) {
+            onDone(facing, false)
+            return
+        }
+        val names = enumerator.deviceNames
+        val backName = names.firstOrNull { enumerator.isBackFacing(it) }
+        val frontName = names.firstOrNull { enumerator.isFrontFacing(it) }
+        if (backName == null || frontName == null) {
+            onDone(facing, false)
+            return
+        }
+        val targetFacing = if (facing == Protocol.FACING_BACK) Protocol.FACING_FRONT else Protocol.FACING_BACK
+        val targetName = if (targetFacing == Protocol.FACING_FRONT) frontName else backName
+
+        val s = session
+        if (s == null) {
+            preferredFacing = targetFacing
+            facing = targetFacing
+            onDone(facing, true)
+            return
+        }
+        if (switching) {
+            onDone(facing, false)
+            return
+        }
+        switching = true
+        val handler = object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) = post {
+                switching = false
+                val next = if (isFrontCamera) Protocol.FACING_FRONT else Protocol.FACING_BACK
+                facing = next
+                preferredFacing = next
+                onDone(next, true)
+            }
+
+            override fun onCameraSwitchError(errorDescription: String?) = post {
+                switching = false
+                onDone(facing, false)
+            }
+        }
+        runCatching { s.capturer.switchCamera(handler, targetName) }.onFailure {
+            switching = false
+            onDone(facing, false)
+        }
+    }
+
     /** Closes every PeerConnection and releases camera, microphone and encoder. */
     fun stopCapture() {
+        switching = false
         peers.keys.toList().forEach(::closePeer)
         val s = session ?: return
         session = null

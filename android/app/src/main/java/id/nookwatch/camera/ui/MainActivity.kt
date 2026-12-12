@@ -470,8 +470,21 @@ class MainActivity : Activity() {
         lens.mode = look.lens
         root.findViewById<TextView>(R.id.lens_caption).text = getString(R.string.lens_caption, n)
 
+        val switchCam = root.findViewById<Button>(R.id.btn_switch_camera)
+        if (s.canSwitchCamera && !s.tokenDead && mediaGranted()) {
+            switchCam.visibility = View.VISIBLE
+            switchCam.setText(
+                if (s.cameraFacing == Protocol.FACING_FRONT) R.string.switch_to_back_camera
+                else R.string.switch_to_front_camera,
+            )
+            switchCam.setOnClickListener { service?.switchCamera() }
+        } else {
+            switchCam.visibility = View.GONE
+        }
+
         val facts = buildList {
             if (s.localHost && !s.localUrl.isNullOrEmpty()) add(s.localUrl)
+            add(getString(if (s.cameraFacing == Protocol.FACING_FRONT) R.string.fact_lens_front else R.string.fact_lens_back))
             add(c.profile.label)
             add(getString(R.string.fact_media))
             if (c.live) {

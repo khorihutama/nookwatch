@@ -64,11 +64,12 @@ func (e *env) viewer(cam store.Device, name string) (store.Device, string) {
 }
 
 type client struct {
-	t    *testing.T
-	conn *websocket.Conn
-	msgs chan Outbound
-	done chan struct{}
-	err  error
+	t      *testing.T
+	conn   *websocket.Conn
+	msgs   chan Outbound
+	states chan State
+	done   chan struct{}
+	err    error
 }
 
 func (e *env) dial(hdr http.Header) (*client, *http.Response, error) {
@@ -78,7 +79,7 @@ func (e *env) dial(hdr http.Header) (*client, *http.Response, error) {
 	if err != nil {
 		return nil, resp, err
 	}
-	c := &client{t: e.t, conn: conn, msgs: make(chan Outbound, 64), done: make(chan struct{})}
+	c := &client{t: e.t, conn: conn, msgs: make(chan Outbound, 64), states: make(chan State, 64), done: make(chan struct{})}
 	go c.readAll()
 	e.t.Cleanup(func() { conn.CloseNow() })
 	return c, resp, nil
@@ -95,8 +96,30 @@ func (c *client) readAll() {
 			return
 		}
 		var m Outbound
-		if json.Unmarshal(data, &m) == nil && m.Type != TypeState {
-			c.msgs <- m
+		if json.Unmarshal(data, &m) == nil {
+			if m.Type == TypeState && m.State != nil {
+				select {
+				case c.states <- *m.State:
+				default:
+				}
+			} else if m.Type != TypeState {
+				c.msgs <- m
+			}
+		}
+	}
+}
+
+func (c *client) waitState(pred func(State) bool) State {
+	c.t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case st := <-c.states:
+			if pred(st) {
+				return st
+			}
+		case <-deadline:
+			c.t.Fatal("timed out waiting for matching room state")
 		}
 	}
 }
@@ -577,17 +600,22 @@ func TestDecodeAndValidate(t *testing.T) {
 }
 
 func TestAuthorizeMatrix(t *testing.T) {
-	for _, typ := range []string{TypeOffer, TypeICE, TypePing, TypeRevoke, TypeRevokeAll} {
+	for _, typ := range []string{TypeOffer, TypeICE, TypePing, TypeRevoke, TypeRevokeAll, TypeCameraFacing} {
 		if !Authorize(store.RoleCamera, typ) {
 			t.Errorf("camera should send %s", typ)
 		}
 	}
-	for _, typ := range []string{TypeWatchStart, TypeWatchStop, TypeAnswer, TypeAuth, TypeStreamStart, TypeStreamStop} {
+	for _, typ := range []string{TypeWatchStart, TypeWatchStop, TypeAnswer, TypeAuth, TypeStreamStart, TypeStreamStop, TypeCameraSwitch} {
 		if Authorize(store.RoleCamera, typ) {
 			t.Errorf("camera must not send %s", typ)
 		}
 	}
-	for _, typ := range []string{TypeOffer, TypeAuth, TypeStreamStart, TypeStreamStop, TypeSessionRevoked, "anything"} {
+	for _, typ := range []string{TypeWatchStart, TypeWatchStop, TypeAnswer, TypeICE, TypePing, TypeRevoke, TypeRevokeAll, TypeCameraSwitch} {
+		if !Authorize(store.RoleViewer, typ) {
+			t.Errorf("viewer should send %s", typ)
+		}
+	}
+	for _, typ := range []string{TypeOffer, TypeAuth, TypeStreamStart, TypeStreamStop, TypeSessionRevoked, TypeCameraFacing, "anything"} {
 		if Authorize(store.RoleViewer, typ) {
 			t.Errorf("viewer must not send %s", typ)
 		}
@@ -689,5 +717,81 @@ func TestJoinRejectsPeerRevokedAfterAuthenticate(t *testing.T) {
 	online, _ := hub.Presence(cam.RoomID)
 	if online[red.Device.ID] {
 		t.Fatal("revoked viewer remained in hub presence")
+	}
+}
+
+func TestCameraSwitchAndFacingFlow(t *testing.T) {
+	e := newEnv(t, Options{})
+	vDev, vTok := e.viewer(e.cam, "HP Ibu")
+	v := e.connect(vTok)
+
+	// Camera offline -> camera_switch refused with camera_offline.
+	v.send(map[string]any{"type": TypeCameraSwitch})
+	v.expectError(CodeCameraOffline)
+
+	cam := e.connect(e.camTk)
+	v.waitState(func(s State) bool { return s.CameraOnline })
+
+	// Viewer not watching -> camera_switch refused with not_watching.
+	v.send(map[string]any{"type": TypeCameraSwitch})
+	v.expectError(CodeNotWatching)
+	cam.expectQuiet()
+
+	// Camera cannot send camera_switch; viewer cannot send camera_facing.
+	cam.send(map[string]any{"type": TypeCameraSwitch})
+	cam.expectError(CodeForbidden)
+	v.send(map[string]any{"type": TypeCameraFacing, "facing": FacingFront})
+	v.expectError(CodeForbidden)
+
+	// Camera reports initial back facing -> broadcast to viewer.
+	cam.send(map[string]any{"type": TypeCameraFacing, "facing": FacingBack})
+	st := v.waitState(func(s State) bool { return s.CameraFacing == FacingBack })
+	if !st.CameraOnline || st.CameraFacing != FacingBack {
+		t.Fatalf("state = %+v, want camera_online=true camera_facing=back", st)
+	}
+
+	// Invalid camera_facing values are rejected.
+	for _, bad := range []map[string]any{
+		{"type": TypeCameraFacing},
+		{"type": TypeCameraFacing, "facing": "left"},
+		{"type": TypeCameraFacing, "facing": "front", "to": vDev.ID},
+	} {
+		cam.send(bad)
+		cam.expectError(CodeBadMessage)
+	}
+
+	// Viewer starts watching, then requests camera_switch -> forwarded to camera + audited.
+	v.send(map[string]any{"type": TypeWatchStart})
+	cam.expect(TypeStreamStart)
+
+	v.send(map[string]any{"type": TypeCameraSwitch})
+	sw := cam.expect(TypeCameraSwitch)
+	if sw.From != vDev.ID {
+		t.Fatalf("camera_switch from = %q, want %q", sw.From, vDev.ID)
+	}
+
+	// Camera confirms switch to front -> broadcast to room.
+	cam.send(map[string]any{"type": TypeCameraFacing, "facing": FacingFront})
+	v.waitState(func(s State) bool { return s.CameraFacing == FacingFront })
+
+	// Newly joining viewer immediately sees current camera_facing.
+	_, v2Tok := e.viewer(e.cam, "Tablet")
+	v2 := e.connect(v2Tok)
+	v2.waitState(func(s State) bool { return s.CameraOnline && s.CameraFacing == FacingFront })
+
+	// Camera disconnects -> camera_facing clears on broadcast.
+	cam.conn.Close(websocket.StatusNormalClosure, "bye")
+	v.waitState(func(s State) bool { return !s.CameraOnline && s.CameraFacing == "" })
+
+	// Audit event recorded.
+	found := false
+	for _, ev := range e.events(e.cam.RoomID) {
+		if ev == store.EvCameraSwitch {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("missing %q audit event in %v", store.EvCameraSwitch, e.events(e.cam.RoomID))
 	}
 }

@@ -22,6 +22,7 @@ const (
 	EvStreamStopped      = "stream_stopped"
 	EvWatchStarted       = "watch_started"
 	EvWatchStopped       = "watch_stopped"
+	EvCameraSwitch       = "camera_switch"
 	EvViewerLimit        = "viewer_limit_reached"
 	EvSessionRevoked     = "session_revoked"
 	EvMessageRejected    = "message_rejected"

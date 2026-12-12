@@ -110,6 +110,10 @@ class AppLocaleAndStringsTest {
         assertEquals("Tampilkan QR pairing", id["show_pairing"])
         assertEquals("Revoke all sessions", en["revoke_all"])
         assertEquals("Cabut semua sesi", id["revoke_all"])
+        assertEquals("Switch to front camera", en["switch_to_front_camera"])
+        assertEquals("Ganti ke kamera depan", id["switch_to_front_camera"])
+        assertEquals("Back camera", en["fact_lens_back"])
+        assertEquals("Kamera belakang", id["fact_lens_back"])
     }
 
     private fun locateResFile(rel: String): File {
