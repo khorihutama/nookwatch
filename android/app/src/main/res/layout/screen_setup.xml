@@ -39,36 +39,63 @@
             android:orientation="vertical"
             android:padding="18dp">
 
-            <TextView
-                style="@style/Nw.Text.Label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:labelFor="@+id/server_url"
-                android:text="@string/field_server" />
-
-            <EditText
-                android:id="@+id/server_url"
-                style="@style/Nw.Input"
+            <Switch
+                android:id="@+id/local_mode_switch"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:autofillHints="url"
-                android:inputType="textUri" />
+                android:checked="true"
+                android:minHeight="48dp"
+                android:text="@string/local_mode_switch"
+                android:textColor="@color/fog_100"
+                android:textSize="15sp" />
 
             <TextView
                 style="@style/Nw.Text.Secondary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/help_server"
+                android:layout_marginTop="2dp"
+                android:text="@string/local_mode_hint"
                 android:textSize="12.5sp" />
 
-            <TextView
-                android:id="@+id/server_error"
-                style="@style/Nw.Text.Error"
+            <LinearLayout
+                android:id="@+id/remote_fields"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:visibility="gone" />
+                android:layout_marginTop="16dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    style="@style/Nw.Text.Label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@+id/server_url"
+                    android:text="@string/field_server" />
+
+                <EditText
+                    android:id="@+id/server_url"
+                    style="@style/Nw.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:autofillHints="url"
+                    android:inputType="textUri" />
+
+                <TextView
+                    style="@style/Nw.Text.Secondary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/help_server"
+                    android:textSize="12.5sp" />
+
+                <TextView
+                    android:id="@+id/server_error"
+                    style="@style/Nw.Text.Error"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone" />
+            </LinearLayout>
 
             <TextView
                 style="@style/Nw.Text.Label"
@@ -121,37 +148,45 @@
                 android:layout_height="wrap_content"
                 android:visibility="gone" />
 
-            <TextView
-                style="@style/Nw.Text.Label"
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:id="@+id/enroll_fields"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:labelFor="@+id/enroll_input"
-                android:text="@string/field_enroll" />
+                android:orientation="vertical"
+                android:visibility="gone">
 
-            <EditText
-                android:id="@+id/enroll_input"
-                style="@style/Nw.Input"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:importantForAutofill="no"
-                android:inputType="textPassword" />
+                <TextView
+                    style="@style/Nw.Text.Label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@+id/enroll_input"
+                    android:text="@string/field_enroll" />
 
-            <TextView
-                style="@style/Nw.Text.Secondary"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/help_enroll"
-                android:textSize="12.5sp" />
+                <EditText
+                    android:id="@+id/enroll_input"
+                    style="@style/Nw.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:importantForAutofill="no"
+                    android:inputType="textPassword" />
 
-            <TextView
-                android:id="@+id/enroll_error"
-                style="@style/Nw.Text.Error"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
+                <TextView
+                    style="@style/Nw.Text.Secondary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/help_enroll"
+                    android:textSize="12.5sp" />
+
+                <TextView
+                    android:id="@+id/enroll_error"
+                    style="@style/Nw.Text.Error"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone" />
+            </LinearLayout>
 
             <Button
                 android:id="@+id/register"
@@ -159,7 +194,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="20dp"
-                android:text="@string/register" />
+                android:text="@string/start_local_mode" />
 
             <TextView
                 android:id="@+id/setup_status"

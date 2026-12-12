@@ -27,26 +27,28 @@ import id.nookwatch.camera.core.PairingFormat
 import id.nookwatch.camera.net.describe
 
 /**
- * Pairing dialog (DESIGN-SPEC.md 6.4): a real QR of the server's one-time
- * URI, the 6-digit fallback code, a live countdown, and an expired state
- * with "Buat kode baru". The dialog window is FLAG_SECURE so the code does
- * not end up in screenshots or the recents preview.
+ * Pairing dialog: shows a locally rendered QR code, the six-digit backup code
+ * and a real TTL countdown. FLAG_SECURE keeps the pairing secret out of
+ * screenshots and the recents thumbnail.
  */
 class PairingDialog(
     context: Context,
+    private val localUrl: String? = null,
     private val open: ((Result<Pairing>) -> Unit) -> Unit,
-) : Dialog(context, R.style.Theme_Nookwatch_Sheet) {
+) : Dialog(context, R.style.Theme_Nookwatch_Dialog) {
 
     private val ui = Handler(Looper.getMainLooper())
     private var pairing: Pairing? = null
     private var startedAt = 0L
     private var wallAtStart = 0L
+
     private lateinit var active: View
     private lateinit var expired: View
     private lateinit var qr: ImageView
     private lateinit var countdown: TextView
     private lateinit var meter: ProgressBar
     private lateinit var code: TextView
+    private lateinit var urlView: TextView
     private lateinit var status: TextView
     private lateinit var newCode: Button
 
@@ -67,8 +69,15 @@ class PairingDialog(
         countdown = findViewById(R.id.countdown)
         meter = findViewById(R.id.meter)
         code = findViewById(R.id.code)
+        urlView = findViewById(R.id.pair_url)
         status = findViewById(R.id.pair_status)
         newCode = findViewById(R.id.new_code)
+        if (!localUrl.isNullOrBlank()) {
+            urlView.text = localUrl
+            urlView.visibility = View.VISIBLE
+        } else {
+            urlView.visibility = View.GONE
+        }
         findViewById<LensView>(R.id.expired_icon).mode = LensView.Mode.ERROR
         findViewById<Button>(R.id.copy_code).setOnClickListener { copy() }
         findViewById<Button>(R.id.close_pairing).setOnClickListener { dismiss() }
@@ -93,7 +102,6 @@ class PairingDialog(
             newCode.isEnabled = true
             r.onSuccess { p ->
                 pairing = p
-                // Count down on the monotonic clock: changing the phone's time must not extend a code.
                 startedAt = SystemClock.elapsedRealtime()
                 wallAtStart = System.currentTimeMillis()
                 qr.setImageBitmap(qrBitmap(p.qrUri, 512))

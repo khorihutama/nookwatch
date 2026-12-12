@@ -40,6 +40,7 @@ import id.nookwatch.camera.core.checkEnrollToken
 import id.nookwatch.camera.core.checkName
 import id.nookwatch.camera.core.checkSignalingUrl
 import id.nookwatch.camera.core.checkTurnForm
+import id.nookwatch.camera.host.LocalHub
 import id.nookwatch.camera.net.ApiClient
 import id.nookwatch.camera.net.SignalingClient
 import id.nookwatch.camera.net.describe
@@ -200,6 +201,9 @@ class MainActivity : Activity() {
     // ---------- setup ----------
 
     private fun bindSetup(v: View) {
+        val localMode = v.findViewById<Switch>(R.id.local_mode_switch)
+        val remoteFields = v.findViewById<View>(R.id.remote_fields)
+        val enrollFields = v.findViewById<View>(R.id.enroll_fields)
         val server = v.findViewById<EditText>(R.id.server_url)
         val room = v.findViewById<EditText>(R.id.room_name_input)
         val device = v.findViewById<EditText>(R.id.device_name_input)
@@ -210,7 +214,16 @@ class MainActivity : Activity() {
         server.setText(store.lastServer)
         device.setText(Build.MODEL.take(40))
 
-        fun validate(): Triple<String, String, String>? {
+        fun applyMode(local: Boolean) {
+            remoteFields.visibility = if (local) View.GONE else View.VISIBLE
+            enrollFields.visibility = if (local) View.GONE else View.VISIBLE
+            button.setText(if (local) R.string.start_local_mode else R.string.register)
+            status.text = ""
+        }
+        applyMode(localMode.isChecked)
+        localMode.setOnCheckedChangeListener { _, checked -> applyMode(checked) }
+
+        fun validateRemote(): Triple<String, String, String>? {
             val o = checkSignalingUrl(server.text.toString())
             val r = checkName(room.text.toString(), getString(R.string.label_room_name))
             val d = checkName(device.text.toString())
@@ -224,7 +237,32 @@ class MainActivity : Activity() {
         }
 
         button.setOnClickListener {
-            val ok = validate() ?: run {
+            if (localMode.isChecked) {
+                val r = checkName(room.text.toString(), getString(R.string.label_room_name))
+                val d = checkName(device.text.toString())
+                fieldError(v, R.id.room_error, room, (r as? NameCheck.Fail)?.message)
+                fieldError(v, R.id.device_error, device, (d as? NameCheck.Fail)?.message)
+                if (r !is NameCheck.Ok || d !is NameCheck.Ok) {
+                    status.setText(R.string.check_fields)
+                    return@setOnClickListener
+                }
+                store.saveSession(
+                    CameraSession(
+                        server = "local",
+                        token = "",
+                        deviceId = LocalHub.newId("dev_"),
+                        roomId = LocalHub.newId("room_"),
+                        roomName = r.name,
+                        deviceName = d.name,
+                        localHost = true,
+                    ),
+                )
+                show(Screen.CAMERA)
+                ensurePermissionsThenStart()
+                return@setOnClickListener
+            }
+
+            val ok = validateRemote() ?: run {
                 status.setText(R.string.check_fields)
                 return@setOnClickListener
             }
@@ -238,7 +276,7 @@ class MainActivity : Activity() {
                 ui.post {
                     button.isEnabled = true
                     r.onSuccess { reg ->
-                        store.saveSession(CameraSession(origin, reg.token, reg.deviceId, reg.roomId, roomName, deviceName))
+                        store.saveSession(CameraSession(origin, reg.token, reg.deviceId, reg.roomId, roomName, deviceName, localHost = false))
                         enroll.setText("")
                         show(Screen.CAMERA)
                         ensurePermissionsThenStart()
@@ -257,7 +295,7 @@ class MainActivity : Activity() {
             s == null -> R.string.link_not_registered to R.color.fog_500
             s.tokenDead -> R.string.link_revoked to R.color.clay
             s.controller.thermal == ThermalLevel.CUTOFF -> R.string.link_paused to R.color.clay
-            s.signaling == SignalingClient.Status.ONLINE -> R.string.link_online to R.color.sage
+            s.signaling == SignalingClient.Status.ONLINE -> (if (s.localHost) R.string.link_local_online else R.string.link_online) to R.color.sage
             s.signaling == SignalingClient.Status.CONNECTING -> R.string.link_connecting to R.color.fog_500
             else -> R.string.link_offline to R.color.clay
         }
@@ -371,6 +409,7 @@ class MainActivity : Activity() {
         root.findViewById<TextView>(R.id.lens_caption).text = getString(R.string.lens_caption, n)
 
         val facts = buildList {
+            if (s.localHost && !s.localUrl.isNullOrEmpty()) add(s.localUrl)
             add(c.profile.label)
             add(getString(R.string.fact_media))
             if (c.live) add(s.path ?: getString(R.string.fact_path_checking))
@@ -437,7 +476,8 @@ class MainActivity : Activity() {
 
     private fun openPairing() {
         val svc = service ?: return
-        PairingDialog(this) { done -> svc.openPairing(done) }.apply {
+        val url = if (store.session()?.localHost == true) svc.currentLocalUrl() ?: svc.state.localUrl else null
+        PairingDialog(this, url) { done -> svc.openPairing(done) }.apply {
             setOnDismissListener { refreshDevices() }
             show()
         }
@@ -488,10 +528,25 @@ class MainActivity : Activity() {
     private fun bindSettings(v: View) {
         val session = store.session()
         v.findViewById<Button>(R.id.back).setOnClickListener { show(Screen.CAMERA) }
-        v.findViewById<TextView>(R.id.server_current).text = session?.server ?: ""
+        v.findViewById<TextView>(R.id.server_current).text = if (session?.localHost == true) {
+            service?.currentLocalUrl() ?: service?.state?.localUrl ?: getString(R.string.local_host_label)
+        } else {
+            session?.server ?: ""
+        }
         val serverStatus = v.findViewById<TextView>(R.id.server_status)
         v.findViewById<Button>(R.id.test_server).setOnClickListener {
             serverStatus.setText(R.string.testing)
+            if (session?.localHost == true) {
+                val svc = service
+                if (svc == null) {
+                    serverStatus.setText(R.string.local_host_off)
+                    return@setOnClickListener
+                }
+                svc.testServer { r ->
+                    serverStatus.setText(if (r.getOrDefault(false)) R.string.local_host_ok else R.string.local_host_off)
+                }
+                return@setOnClickListener
+            }
             val origin = session?.server ?: return@setOnClickListener
             io.execute {
                 val r = runCatching { ApiClient(origin, null).health() }

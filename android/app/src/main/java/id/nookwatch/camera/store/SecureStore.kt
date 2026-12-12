@@ -30,7 +30,7 @@ class SecureStore(context: Context) {
             val o = JSONObject(j)
             CameraSession(
                 o.getString("server"), o.getString("token"), o.getString("device_id"),
-                o.getString("room_id"), o.getString("room_name"), o.getString("device_name"),
+                o.getString("room_id"), o.getString("room_name"), o.getString("device_name"), o.optBoolean("local_host", false),
             )
         }.getOrNull()
     }
@@ -39,7 +39,7 @@ class SecureStore(context: Context) {
         KEY_SESSION,
         JSONObject()
             .put("server", s.server).put("token", s.token).put("device_id", s.deviceId)
-            .put("room_id", s.roomId).put("room_name", s.roomName).put("device_name", s.deviceName)
+            .put("room_id", s.roomId).put("room_name", s.roomName).put("device_name", s.deviceName).put("local_host", s.localHost)
             .toString(),
     )
 

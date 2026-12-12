@@ -165,4 +165,14 @@
     <string name="notif_offline_text">Kamera mati. Mencoba menyambung ke server.</string>
     <string name="notif_revoked_title">Sesi kamera dicabut</string>
     <string name="notif_revoked_text">Buka aplikasi untuk mendaftarkan ulang.</string>
+
+    <!-- Standalone local Wi-Fi host -->
+    <string name="local_mode_switch">Mode mandiri (Wi-Fi lokal, tanpa server)</string>
+    <string name="local_mode_hint">Ponsel ini menjalankan server lokal di Wi-Fi rumah. Viewer di Wi-Fi yang sama cukup pindai QR lewat browser.</string>
+    <string name="start_local_mode">Mulai mode mandiri</string>
+    <string name="link_local_online">Wi-Fi lokal siap</string>
+    <string name="local_host_label">Mode mandiri (Wi-Fi lokal)</string>
+    <string name="local_host_ok">Server lokal di ponsel ini aktif.</string>
+    <string name="local_host_off">Server lokal belum berjalan.</string>
+    <string name="notif_standby_local">Siaga di %1$s. Kamera dan mikrofon mati.</string>
 </resources>

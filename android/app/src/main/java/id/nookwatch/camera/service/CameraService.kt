@@ -32,6 +32,12 @@ import id.nookwatch.camera.core.Redact
 import id.nookwatch.camera.core.ServerMessage
 import id.nookwatch.camera.core.ThermalGuard
 import id.nookwatch.camera.core.ThermalLevel
+import id.nookwatch.camera.host.AndroidStaticAssets
+import id.nookwatch.camera.host.CameraBridge
+import id.nookwatch.camera.host.LanAddress
+import id.nookwatch.camera.host.LocalHttpServer
+import id.nookwatch.camera.host.LocalHub
+import id.nookwatch.camera.host.LocalSqliteStore
 import id.nookwatch.camera.net.ApiClient
 import id.nookwatch.camera.net.SignalingClient
 import id.nookwatch.camera.net.describe
@@ -52,15 +58,23 @@ data class UnitState(
     val batteryPct: Int? = null,
     val charging: Boolean = false,
     val tempC: Double? = null,
+    val localHost: Boolean = false,
+    val localUrl: String? = null,
 ) {
     val tokenDead: Boolean
-        get() = signaling == SignalingClient.Status.UNAUTHORIZED || signaling == SignalingClient.Status.REVOKED
+        get() = !localHost && (signaling == SignalingClient.Status.UNAUTHORIZED || signaling == SignalingClient.Status.REVOKED)
 }
 
 /**
- * Foreground service of the camera unit. It keeps the outbound WSS link,
- * runs the [CameraController] on one thread, and turns its effects into
- * WebRTC work. Camera and microphone open only while a viewer watches.
+ * Foreground service of the camera unit. Runs [CameraController] on one thread
+ * and turns its effects into WebRTC work. Camera and microphone open only while
+ * a viewer watches.
+ *
+ * Supports two modes:
+ * - Standalone local host ([CameraSession.localHost] = true): runs an embedded
+ *   HTTP + WebSocket server on Wi-Fi serving the bundled viewer PWA.
+ * - Remote server ([CameraSession.localHost] = false): keeps a light outbound
+ *   WSS link to the configured Nookwatch server.
  */
 class CameraService : Service() {
 
@@ -77,8 +91,11 @@ class CameraService : Service() {
     private lateinit var core: ScheduledExecutorService
     private lateinit var store: SecureStore
     private lateinit var session: CameraSession
-    private lateinit var api: ApiClient
-    private lateinit var signaling: SignalingClient
+    private var api: ApiClient? = null
+    private var signaling: SignalingClient? = null
+    private var localDb: LocalSqliteStore? = null
+    private var localHub: LocalHub? = null
+    private var localServer: LocalHttpServer? = null
     private lateinit var rtc: RtcEngine
     private val controller = CameraController()
     private val thermal = ThermalGuard()
@@ -105,17 +122,58 @@ class CameraService : Service() {
         }
         session = s
         core = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nw-core") }
-        api = ApiClient(s.server, s.token)
         thermal.reconfigure(store.thermal())
         rtc = RtcEngine(this, core, rtcSink)
-        signaling = SignalingClient(ApiClient.defaultHttp(), s.server, s.token, core, signalingListener)
-        state = UnitState(roomName = s.roomName)
+        state = UnitState(roomName = s.roomName, localHost = s.localHost)
         createChannel()
         goForeground()
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+
+        if (s.localHost) {
+            startLocalHost(s)
+        } else {
+            api = ApiClient(s.server, s.token)
+            val sig = SignalingClient(ApiClient.defaultHttp(), s.server, s.token, core, signalingListener)
+            signaling = sig
+            core.execute {
+                dispatch(Event.Connecting)
+                sig.connect()
+            }
+        }
+    }
+
+    private fun startLocalHost(s: CameraSession) {
+        val db = LocalSqliteStore(this)
+        val hub = LocalHub(
+            roomId = s.roomId,
+            roomName = s.roomName,
+            cameraId = s.deviceId,
+            cameraName = s.deviceName,
+            cameraCreatedAt = LocalHub.iso(System.currentTimeMillis()),
+            persistence = db,
+            bridge = object : CameraBridge {
+                override fun onCameraMessage(message: ServerMessage) {
+                    core.execute { handleCameraMessage(message) }
+                }
+
+                override fun onDevicesChanged() {
+                    core.execute { publish() }
+                }
+            },
+        )
+        val srv = LocalHttpServer(hub, AndroidStaticAssets(assets))
+        localDb = db
+        localHub = hub
+        localServer = srv
         core.execute {
-            dispatch(Event.Connecting)
-            signaling.connect()
+            try {
+                val port = srv.start()
+                state = state.copy(localUrl = LanAddress.origin(port))
+                dispatch(Event.SignalingUp)
+            } catch (e: Exception) {
+                Log.w(TAG, "local host failed: ${e.javaClass.simpleName}")
+                dispatch(Event.SignalingDown("local_host_failed"))
+            }
         }
     }
 
@@ -132,7 +190,9 @@ class CameraService : Service() {
             core.execute {
                 pathPoll?.cancel(false)
                 rtc.stopCapture()
-                signaling.close()
+                signaling?.close()
+                localServer?.stop()
+                localDb?.close()
             }
             core.shutdown()
             core.awaitTermination(3, TimeUnit.SECONDS)
@@ -151,19 +211,55 @@ class CameraService : Service() {
         listeners -= l
     }
 
-    fun openPairing(done: (Result<Pairing>) -> Unit) = background(done) { api.openPairing() }
-
-    fun devices(done: (Result<List<DeviceView>>) -> Unit) = background(done) { api.devices() }
-
-    fun testServer(done: (Result<Boolean>) -> Unit) = background(done) { api.health() }
-
-    /** Emergency stop: shuts the camera locally first, then revokes every viewer on the server. */
-    fun revokeAll(done: (Result<Int>) -> Unit) {
-        core.execute { dispatch(Event.RevokeAll) }
-        background(done) { api.revokeAll() }
+    fun currentLocalUrl(): String? {
+        val port = localServer?.port ?: return null
+        return LanAddress.origin(port)
     }
 
-    fun reconnect() = core.execute { if (controller.state.thermal != ThermalLevel.CUTOFF) signaling.connect() }
+    fun openPairing(done: (Result<Pairing>) -> Unit) = background(done) {
+        val hub = localHub
+        if (hub != null) {
+            val url = currentLocalUrl()
+            state = state.copy(localUrl = url)
+            publish()
+            hub.openPairing(url)
+        } else {
+            api!!.openPairing()
+        }
+    }
+
+    fun devices(done: (Result<List<DeviceView>>) -> Unit) = background(done) {
+        val hub = localHub
+        if (hub != null) hub.devicesForCamera() else api!!.devices()
+    }
+
+    fun testServer(done: (Result<Boolean>) -> Unit) = background(done) {
+        val srv = localServer
+        if (srv != null) srv.port > 0 else api!!.health()
+    }
+
+    /** Emergency stop: shuts the camera locally first, then revokes every viewer. */
+    fun revokeAll(done: (Result<Int>) -> Unit) {
+        core.execute { dispatch(Event.RevokeAll) }
+        background(done) {
+            val hub = localHub
+            if (hub != null) hub.revokeAllFromCamera() else api!!.revokeAll()
+        }
+    }
+
+    fun reconnect() = core.execute {
+        if (controller.state.thermal == ThermalLevel.CUTOFF) return@execute
+        val sig = signaling
+        if (sig != null) {
+            sig.connect()
+        } else {
+            val srv = localServer ?: return@execute
+            val port = if (srv.port > 0) srv.port else srv.start()
+            state = state.copy(localUrl = LanAddress.origin(port))
+            localHub?.setCameraOnline(true)
+            dispatch(Event.SignalingUp)
+        }
+    }
 
     fun reloadThermal() = core.execute {
         thermal.reconfigure(store.thermal())
@@ -202,20 +298,33 @@ class CameraService : Service() {
             }
             is Effect.ChangeProfile -> rtc.changeProfile(effect.profile)
             is Effect.Refuse -> Log.i(TAG, "viewer refused: ${effect.reason}")
-            Effect.DisconnectSignaling -> signaling.close()
+            Effect.DisconnectSignaling -> {
+                signaling?.close()
+                localHub?.setCameraOnline(false)
+            }
             Effect.ConnectSignaling -> {
-                dispatch(Event.Connecting)
-                signaling.connect()
+                val sig = signaling
+                if (sig != null) {
+                    dispatch(Event.Connecting)
+                    sig.connect()
+                } else {
+                    localHub?.setCameraOnline(true)
+                    dispatch(Event.SignalingUp)
+                }
             }
         }
     }
 
     private fun startCapture(profile: Profile) {
-        serverIce = try {
-            api.iceConfig().servers
-        } catch (e: Exception) {
-            Log.w(TAG, "ice config failed: ${Redact.text(describe(e))}")
-            emptyList()
+        serverIce = if (localHub != null) {
+            listOf(IceServerSpec(listOf("stun:stun.cloudflare.com:3478")))
+        } else {
+            try {
+                api!!.iceConfig().servers
+            } catch (e: Exception) {
+                Log.w(TAG, "ice config failed: ${Redact.text(describe(e))}")
+                emptyList()
+            }
         }
         val plan = IcePlan.build(serverIce, store.network())
         try {
@@ -229,9 +338,21 @@ class CameraService : Service() {
         pathPoll = core.scheduleWithFixedDelay({ rtc.pollPaths() }, 3, 5, TimeUnit.SECONDS)
     }
 
+    private fun handleCameraMessage(message: ServerMessage) {
+        when (message) {
+            is ServerMessage.StreamStart -> dispatch(Event.StreamStart(message.viewerId, message.viewerName))
+            is ServerMessage.StreamStop -> dispatch(Event.StreamStop(message.viewerId, message.last))
+            is ServerMessage.Answer -> rtc.onAnswer(message.from, message.sdp)
+            is ServerMessage.Ice -> rtc.onRemoteCandidate(message.from, message.candidate)
+            is ServerMessage.Error -> Log.i(TAG, "server error ${message.code} for ${message.requestType}")
+            else -> Unit
+        }
+    }
+
     private val rtcSink = object : RtcEngine.Sink {
         override fun send(text: String) {
-            signaling.send(text)
+            val hub = localHub
+            if (hub != null) hub.sendFromCamera(text) else signaling?.send(text)
         }
 
         override fun peerFailed(viewerId: String) = dispatch(Event.PeerFailed(viewerId))
@@ -253,16 +374,7 @@ class CameraService : Service() {
             }
         }
 
-        override fun onMessage(message: ServerMessage) {
-            when (message) {
-                is ServerMessage.StreamStart -> dispatch(Event.StreamStart(message.viewerId, message.viewerName))
-                is ServerMessage.StreamStop -> dispatch(Event.StreamStop(message.viewerId, message.last))
-                is ServerMessage.Answer -> rtc.onAnswer(message.from, message.sdp)
-                is ServerMessage.Ice -> rtc.onRemoteCandidate(message.from, message.candidate)
-                is ServerMessage.Error -> Log.i(TAG, "server error ${message.code} for ${message.requestType}")
-                else -> Unit
-            }
-        }
+        override fun onMessage(message: ServerMessage) = handleCameraMessage(message)
     }
 
     private fun onBattery(intent: Intent) {
@@ -288,7 +400,13 @@ class CameraService : Service() {
                 else -> "P2P lokal"
             }
         }
-        val s = state.copy(signaling = signaling.status, controller = controller.state, path = path)
+        val sigStatus = signaling?.status ?: if (localServer?.port?.let { it > 0 } == true && controller.state.thermal != ThermalLevel.CUTOFF) {
+            SignalingClient.Status.ONLINE
+        } else {
+            SignalingClient.Status.OFFLINE
+        }
+        val url = if (session.localHost) currentLocalUrl() else null
+        val s = state.copy(signaling = sigStatus, controller = controller.state, path = path, localUrl = url)
         state = s
         main.post {
             listeners.forEach { it.onState(s) }
@@ -335,6 +453,7 @@ class CameraService : Service() {
                 if (c.thermal == ThermalLevel.THROTTLE) getString(R.string.notif_live_hot) else getString(R.string.notif_live_text)
             s.tokenDead -> getString(R.string.notif_revoked_title) to getString(R.string.notif_revoked_text)
             c.link != CameraController.Link.ONLINE -> getString(R.string.notif_offline_title) to getString(R.string.notif_offline_text)
+            s.localHost && !s.localUrl.isNullOrEmpty() -> getString(R.string.notif_standby_title) to getString(R.string.notif_standby_local, s.localUrl)
             else -> getString(R.string.notif_standby_title) to getString(R.string.notif_standby_text)
         }
         val b = Notification.Builder(this, CHANNEL)

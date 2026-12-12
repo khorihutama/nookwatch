@@ -107,6 +107,17 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:text="@string/copy_code" />
+
+            <TextView
+                android:id="@+id/pair_url"
+                style="@style/Nw.Text.Mono"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:textColor="@color/sage"
+                android:textSize="12.5sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Expired -->

@@ -8,9 +8,10 @@ data class CameraSession(
     val roomId: String,
     val roomName: String,
     val deviceName: String,
+    val localHost: Boolean = false,
 ) {
     override fun toString(): String =
-        "CameraSession(server=$server, deviceId=$deviceId, roomId=$roomId, roomName=$roomName, token=<redacted>)"
+        "CameraSession(server=$server, deviceId=$deviceId, roomId=$roomId, roomName=$roomName, localHost=$localHost, token=<redacted>)"
 }
 
 /**
